@@ -1,8 +1,8 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-#define SDA_PIN 21
-#define SCL_PIN 20
+#define SDA_PIN 39
+#define SCL_PIN 38
 
 void setup() {
   Wire.begin(SDA_PIN, SCL_PIN);
