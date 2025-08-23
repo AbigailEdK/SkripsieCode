@@ -1,31 +1,34 @@
 #ifndef Includes.h   // Put these two lines at the top of your file.
 #define Includes.h   // (Use a suitable name, usually based on the file name.)
 
-// INCLUDES
+// INCLUDES --------------------------------------------
 #include <Wire.h>
+#include <Arduino.h>
 
-// PINS
+// PINS ------------------------------------------------
 #define I2C_SDA 8
 #define I2C_SCL 9
-#define LSM6DS3_1 0x6A
-#define LSM6DS3_2 0x6B
 #define LED_PIN 13
 
-// FIFO REGISTERS
+// SENSOR ADDRESSES ------------------------------------
+#define LSM_ADR 0x6B
+
+// FIFO REGISTERS --------------------------------------
 #define FIFO_CTRL1 0x06
 #define FIFO_CTRL2 0x07
 #define FIFO_CTRL3 0x08
 #define FIFO_CTRL4 0x09
 #define FIFO_CTRL5 0x0A
 
-// INTERRUPT REGISTERS
+// INTERRUPT REGISTERS ---------------------------------
 #define INT1_CTRL 0x0D
 #define INT2_CTRL 0x0E
 
-// CONTROL REGISTERS
+// CONTROL REGISTERS -----------------------------------
 #define MASTER_CONFIG 0x1A
 #define WAKE_UP_SRC 0x1B
 #define STATUS_REG 0x1E
+#define WHO_AM_I 0x0F
 
 #define CTRL3_C 0x12
 #define CTRL4_C 0x13
@@ -33,7 +36,7 @@
 #define CTRL6_C 0x15
 #define CTRL10_C 0x19
 
-// ACCELEROMETER REGISTERS
+// ACCELEROMETER REGISTERS -----------------------------
 // CONTROL
 #define CTRL1_XL 0x10
 #define CTRL8_XL 0x17
@@ -47,7 +50,7 @@
 #define OUTZ_L_XL 0x2C
 #define OUTZ_H_XL 0x2D
 
-// GYROSCOPE REGISTERS
+// GYROSCOPE REGISTERS ---------------------------------
 // CONTROL
 #define CTRL2_G 0x11
 #define CTRL7_G 0x16
@@ -60,11 +63,18 @@
 #define OUTZ_L_G 0x26
 #define OUTZ_H_G 0x27
 
-// FUNCTION DEFINITIONS
+// FUNCTION DEFINITIONS --------------------------------
 void AccelStart(uint8_t sensor_addr);
 void GyroStart(uint8_t sensor_addr);
+void InterruptStart(uint8_t sensor_addr);
+void MasterConfig(uint8_t sensor_addr);
+void ControlStart(uint8_t sensor_addr);
+void IMUStart(uint8_t sensor_addr);
 int16_t read16(uint8_t sensor_addr, uint8_t reg);
-void I2C_init(uint8_t I2C_SDA, uint8_t I2C_SCL);
-void SensorRead(uint8_t sensor_addr);
+void I2C_init(uint8_t I2C_data, uint8_t I2C_clock);
+void muxStartup();
+float* SensorRead(uint8_t sensor_addr);
+void selectMuxChannel(uint8_t channel);
+void muxSearcher();
 
 #endif // Includes.h    // Put this line at the end of your file.
