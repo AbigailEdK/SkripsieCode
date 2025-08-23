@@ -2,7 +2,7 @@
 
 #define I2C_SDA 8
 #define I2C_SCL 9
-#define LSM6DS3_ADDR 0x6B
+#define LSM6DS3_ADDR 0x6A
 #define LED_PIN 13
 
 #define OUTX_L_XL 0x28
@@ -58,5 +58,5 @@ void loop() {
   Serial.print(" Y: "); Serial.print(gy);
   Serial.print(" Z: "); Serial.println(gz);
 
-  delay(500);
+  delay(2000);
 }
