@@ -1,66 +1,77 @@
 #include <Wire.h>
 
-#define LSM6DS3_ADDR 0x6B   // default I2C address
-#define INT1_PIN 2          // change to your ESP32 GPIO for INT1
+#define LSM6DS3_ADDR 0x6B
+#define INT1_PIN 4  // ESP32 GPIO connected to LSM6DS3 INT1
 
-// Write helper
-void writeRegister(uint8_t reg, uint8_t value) {
+volatile bool dataReady = false;
+
+// ISR: set a flag only
+void IRAM_ATTR int1ISR() {
+  dataReady = true;
+}
+
+// Write one byte to a register
+void writeRegister(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(LSM6DS3_ADDR);
   Wire.write(reg);
-  Wire.write(value);
+  Wire.write(val);
   Wire.endTransmission();
 }
 
-// Read helper
-uint8_t readRegister(uint8_t reg) {
+// Read two bytes from a register (little endian)
+int16_t read16(uint8_t reg) {
   Wire.beginTransmission(LSM6DS3_ADDR);
   Wire.write(reg);
   Wire.endTransmission(false);
-  Wire.requestFrom(LSM6DS3_ADDR, (uint8_t)1);
-  return Wire.read();
-}
-
-// Interrupt Service Routine
-void IRAM_ATTR int1ISR() {
-  // Keep ISR very short
-  BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-  Serial.println("INT1 triggered (data ready)!");
+  Wire.requestFrom(LSM6DS3_ADDR, (uint8_t)2);
+  uint8_t l = Wire.read();
+  uint8_t h = Wire.read();
+  return (int16_t)(h << 8 | l);
 }
 
 void setup() {
   Serial.begin(115200);
   delay(2000);
-  Serial.println("Initializing LSM6DS3 with INT1...");
 
   Wire.begin();
-  Wire.setClock(400000);
+  Wire.setClock(400000); // 400 kHz I2C
 
-  // --- Configure LSM6DS3 ---
-  // CTRL3_C (0x12): reset first
+  Serial.println("Initializing LSM6DS3...");
+
+  // Reset device
   writeRegister(0x12, 0x01);
-  delay(50);
+  delay(100);
 
-  // CTRL1_XL (0x10): Accelerometer 104 Hz, 2g, BW = 100 Hz
+  // Enable accelerometer 104 Hz, 2g
   writeRegister(0x10, 0b01000000);
 
-  // CTRL2_G (0x11): Gyro 104 Hz, 245 dps
+  // Enable gyro 104 Hz, 245 dps
   writeRegister(0x11, 0b01000000);
 
-  // INT1_CTRL (0x0D): route accel + gyro data ready to INT1
+  // Route accel+gyro DRDY to INT1
   writeRegister(0x0D, 0b00000011);
 
-  // CTRL3_C (0x12): enable block data update (BDU)
+  // Enable block data update
   writeRegister(0x12, 0b01000100);
 
-  Serial.println("LSM6DS3 configured.");
-
-  // --- Setup ESP32 interrupt ---
-  pinMode(INT1_PIN, INPUT_PULLUP);
+  // Setup interrupt pin
+  pinMode(INT1_PIN, INPUT);
   attachInterrupt(digitalPinToInterrupt(INT1_PIN), int1ISR, RISING);
 
-  Serial.println("Waiting for INT1 interrupts...");
+  Serial.println("LSM6DS3 configured. Waiting for INT1 interrupts...");
 }
 
 void loop() {
-  // Do nothing, just wait for interrupts
+  if (dataReady) {
+    // Read accelerometer
+    float ax = read16(0x28) * 0.000061;
+    float ay = read16(0x28 + 2) * 0.000061;
+    float az = read16(0x28 + 4) * 0.000061;
+
+    Serial.print("Accel X: "); Serial.print(ax);
+    Serial.print(" Y: "); Serial.print(ay);
+    Serial.print(" Z: "); Serial.println(az);
+
+    dataReady = false;
+  }
 }
