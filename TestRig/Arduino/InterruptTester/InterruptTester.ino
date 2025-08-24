@@ -2,6 +2,9 @@
 
 #define LSM6DS3_ADDR 0x6B
 #define INT1_PIN 4  // ESP32 GPIO connected to LSM6DS3 INT1
+#define I2C_SDA 8
+#define I2C_SCL 9
+#define LED_PIN 13
 
 volatile bool dataReady = false;
 

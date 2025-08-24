@@ -1,10 +1,12 @@
 import serial
-import struct
 
-ser = serial.Serial("/dev/tty.usbserial-0001", 115200)
+ser = serial.Serial('COM6', 115200, timeout=1)
 
 while True:
-    if ser.read(1) == b'\xAA':  # Wait for start byte
-        data = ser.read(12)
-        ax, ay, az, gx, gy, gz = struct.unpack('<hhhhhh', data)
-        print(f"Accel: {ax}, {ay}, {az} | Gyro: {gx}, {gy}, {gz}")
+    line = ser.readline().decode('utf-8').strip()
+    if line:
+        try:
+            ax, ay, az, gx, gy, gz = map(float, line.split(","))
+            print(f"Accel[g]: {ax:.3f}, {ay:.3f}, {az:.3f} | Gyro[dps]: {gx:.3f}, {gy:.3f}, {gz:.3f}")
+        except ValueError:
+            print("Bad line:", line)

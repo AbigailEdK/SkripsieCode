@@ -10,8 +10,17 @@
 #define I2C_SCL 9
 #define LED_PIN 13
 
+// INTERRUPT PINS --------------------------------------
+#define INT1_PIN 4
+#define INT2_PIN 5
+#define INT3_PIN 6
+#define INT4_PIN 7
+#define INT5_PIN 15
+#define INT6_PIN 16
+
 // SENSOR ADDRESSES ------------------------------------
 #define LSM_ADR 0x6B
+#define MUX_ADDR 0x70
 
 // FIFO REGISTERS --------------------------------------
 #define FIFO_CTRL1 0x06
@@ -63,18 +72,36 @@
 #define OUTZ_L_G 0x26
 #define OUTZ_H_G 0x27
 
+// EXTERNAL VARIABLES ----------------------------------
+extern float imuData[6]; 
+extern volatile bool  DRDY_int1;
+extern volatile bool  DRDY_int2;
+extern volatile bool  DRDY_int3;
+extern volatile bool  DRDY_int4;
+extern volatile bool  DRDY_int5;
+extern volatile bool  SendData;
+extern volatile bool  Output;
+enum Commands { CMD_START, CMD_STOP, CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_SDATA, CMD_DRDY, CMD_POLL, CMD_UNKNOWN };
+extern volatile bool  pollSens;
+
 // FUNCTION DEFINITIONS --------------------------------
 void AccelStart(uint8_t sensor_addr);
 void GyroStart(uint8_t sensor_addr);
-void InterruptStart(uint8_t sensor_addr);
+void InterruptStart(uint8_t sensor_addr, uint8_t int_pin);
 void MasterConfig(uint8_t sensor_addr);
 void ControlStart(uint8_t sensor_addr);
-void IMUStart(uint8_t sensor_addr);
+void IMUStart(uint8_t sensor_addr, uint8_t int_pin);
 int16_t read16(uint8_t sensor_addr, uint8_t reg);
 void I2C_init(uint8_t I2C_data, uint8_t I2C_clock);
 void muxStartup();
 float* SensorRead(uint8_t sensor_addr);
 void selectMuxChannel(uint8_t channel);
 void muxSearcher();
+void I2C_AddressFinder();
+void CommandChecker();
+void checkF1();
+Commands parseCommand(const String &cmd);
+void pollSensor(uint8_t sensor_addr);
+void startScreen();
 
 #endif // Includes.h    // Put this line at the end of your file.
