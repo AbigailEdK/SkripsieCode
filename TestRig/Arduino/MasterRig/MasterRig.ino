@@ -48,9 +48,28 @@ void loop() {
 
   // If data is allowed to be output to terminal
   if (Output){
+    Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
     // Get data from sensor 1
     if (DRDY_int1){
-      checkF1();
+      // checkF1(); // Read and print data for F1
+      
+      float* imuData = SensorRead(LSM_ADR);      // Serial print incoming values from the sensor
+
+      float ax = imuData[0];
+      float ay = imuData[1];
+      float az = imuData[2];
+      float gx = imuData[3];
+      float gy = imuData[4];
+      float gz = imuData[5];
+
+      Serial.print("Accel X: "); Serial.print(ax);
+      Serial.print(" Y: "); Serial.print(ay);
+      Serial.print(" Z: "); Serial.println(az);
+      
+      Serial.print("Gyro X: "); Serial.print(gx);
+      Serial.print(" Y: "); Serial.print(gy);
+      Serial.print(" Z: "); Serial.println(gz);
+      DRDY_int1 = false; // Reset flag
     }
 
 
@@ -66,7 +85,8 @@ void loop() {
 
     // delay(10); // ~100 Hz
     // Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
-    delay(100);
+    
+    delay(1000);
   }
 }
 

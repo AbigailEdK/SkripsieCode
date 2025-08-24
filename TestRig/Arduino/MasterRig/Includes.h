@@ -11,7 +11,7 @@
 #define LED_PIN 13
 
 // INTERRUPT PINS --------------------------------------
-#define INT1_PIN 4
+#define INT1_PIN 18
 #define INT2_PIN 5
 #define INT3_PIN 6
 #define INT4_PIN 7
@@ -83,6 +83,9 @@ extern volatile bool  SendData;
 extern volatile bool  Output;
 enum Commands { CMD_START, CMD_STOP, CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_SDATA, CMD_DRDY, CMD_POLL, CMD_UNKNOWN };
 extern volatile bool  pollSens;
+extern float scale_XL;
+extern float scale_G;
+
 
 // FUNCTION DEFINITIONS --------------------------------
 void AccelStart(uint8_t sensor_addr);
