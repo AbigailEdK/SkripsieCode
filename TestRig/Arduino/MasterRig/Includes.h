@@ -107,4 +107,10 @@ Commands parseCommand(const String &cmd);
 void pollSensor(uint8_t sensor_addr);
 void startScreen();
 
+void IRAM_ATTR int1_ISR();
+void IRAM_ATTR int2_ISR();
+void IRAM_ATTR int3_ISR();
+void IRAM_ATTR int4_ISR();
+void IRAM_ATTR int5_ISR();
+
 #endif // Includes.h    // Put this line at the end of your file.
