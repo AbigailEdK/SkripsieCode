@@ -48,9 +48,9 @@ void loop() {
 
   // If data is allowed to be output to terminal
   if (Output){
-    Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
+    
     // Get data from sensor 1
-    if (DRDY_int1){
+    if (DRDY_int1 && !pollSens){
       // checkF1(); // Read and print data for F1
       
       float* imuData = SensorRead(LSM_ADR);      // Serial print incoming values from the sensor

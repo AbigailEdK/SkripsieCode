@@ -109,7 +109,7 @@ void GyroStart(uint8_t sensor_addr){
   messageTransmit(sensor_addr, CTRL4_C, 0x02); // Enable LPF1
   messageTransmit(sensor_addr, CTRL6_C, 0x15); // FTYPE = 01. 195 Hz cutoff
   messageTransmit(sensor_addr, CTRL7_G, 0x00); // Normal, no HPF
-}j
+}
 
 // Initialise interrupts on sensor
 void InterruptStart(uint8_t sensor_addr, uint8_t int_pin){
