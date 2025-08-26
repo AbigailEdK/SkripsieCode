@@ -3,11 +3,13 @@
 #include "IMUAddresses.h"
 
 // VARIABLES -------------------------------------------
-float imuData[6];  // Allocate storage
+float imuData[6];  
+float scale_XL = 0.000244f;
+float scale_G  = 0.035f;
 
 // FUNCTIONS -------------------------------------------
 // Transmission to IMU
-void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, uint16_t wait_ms = 10){
+void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, uint16_t wait_ms){
   Wire.beginTransmission(sensor_addr);
   Wire.write(register_addr);      
   Wire.write(message);      

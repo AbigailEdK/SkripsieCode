@@ -1,4 +1,6 @@
 #include "Header.h"
+#include "PinDefinitions.h"
+#include "IMUAddresses.h"
 
 // Sensor initialiser through mux
 void muxStartup(){

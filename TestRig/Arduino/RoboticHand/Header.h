@@ -41,7 +41,7 @@ void IMUMasterConfig(uint8_t sensor_addr);
 void IMUControlStart(uint8_t sensor_addr);
 void IMUStart(uint8_t sensor_addr, uint8_t int_pin);
 void checkF1();
-float* IMUOutRead(uint8_t sensor_addr);
+void IMUOutRead(uint8_t sensor_addr, float data[6]);
 void pollSensor(uint8_t sensor_addr);
 
 // ISR Functions ---------------------------------------
@@ -50,7 +50,5 @@ void IRAM_ATTR int2_ISR();
 void IRAM_ATTR int3_ISR();
 void IRAM_ATTR int4_ISR();
 void IRAM_ATTR int5_ISR();
-
-
 
 #endif // Header.h    // Put this line at the end of your file.

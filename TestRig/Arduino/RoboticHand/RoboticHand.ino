@@ -32,4 +32,5 @@ void loop() {
       IMUOutRead(LSM_ADR, imuData);
       DRDY_int1 = false; // Reset flag
     }
+  }
 }
