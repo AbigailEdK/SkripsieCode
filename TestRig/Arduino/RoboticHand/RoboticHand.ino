@@ -20,9 +20,9 @@ void loop() {
 
   if (Output) { // If data is allowed to be output to terminal
     if (pollSens) { // Continuously poll sensors (use without interrupts); set with POLL command
-      Serial.println(" Sensor 1: ");
       pollSensor(LSM_ADR);
-      delay(1000);
+      // delay(1000);
     }
+
   }
 }

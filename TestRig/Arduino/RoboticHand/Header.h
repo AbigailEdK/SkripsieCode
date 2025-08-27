@@ -8,7 +8,7 @@
 // EXTERNAL VARIABLES ----------------------------------
 extern float imuData[6]; 
 extern volatile bool  Output;
-enum Commands { CMD_START, CMD_STOP, CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_SDATA, CMD_DRDY, CMD_POLL, CMD_UNKNOWN };
+enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP };
 extern volatile bool  pollSens;
 extern float scale_XL;
 extern float scale_G;

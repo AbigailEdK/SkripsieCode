@@ -19,24 +19,35 @@ void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, ui
 
 // Wake accelerometer from sleep
 void IMUAccelStart(uint8_t sensor_addr) {
-  IMUTransmit(sensor_addr, CTRL1_XL, 0x7C); // 883 Hz, 8g
-  IMUTransmit(sensor_addr, CTRL8_XL, 0x09); // Enable LPF
+  IMUTransmit(sensor_addr, CTRL1_XL, 0x7C); // 883 Hz, 8g, 400 Hz filter
+  IMUTransmit(sensor_addr, CTRL8_XL, 0x00); // LPF settings
+  IMUTransmit(sensor_addr, CTRL9_XL, 0x38); // Axis enables; magnetometer correction
+
+  delay(100);
 }
 
 // Wake gyroscope from sleep
 void IMUGyroStart(uint8_t sensor_addr) {
   IMUTransmit(sensor_addr, CTRL2_G, 0x78); // 833 Hz, 1000 dps
-  IMUTransmit(sensor_addr, CTRL4_C, 0x02); // Enable LPF1
-  IMUTransmit(sensor_addr, CTRL6_C, 0x15); // FTYPE = 01. 195 Hz cutoff
-  IMUTransmit(sensor_addr, CTRL7_G, 0x00); // Normal, no HPF
+  IMUTransmit(sensor_addr, CTRL7_G, 0x00); // High performance mode, no HPF
+  IMUTransmit(sensor_addr, CTRL10_C, 0x3C); // Axis enables, accel filter enable
+
+  delay(100);
 }
 
 void IMUMasterConfig(uint8_t sensor_addr) {
-  IMUTransmit(sensor_addr, MASTER_CONFIG, 0x80);
+  IMUTransmit(sensor_addr, MASTER_CONFIG, 0x00); // Data ready on int 1
+
+  delay(100);
 }
 
 void IMUControlStart(uint8_t sensor_addr) {
-  IMUTransmit(sensor_addr, CTRL3_C, 0x44);
+  IMUTransmit(sensor_addr, CTRL3_C, 0x64); // Output data updates after read, incr register addr
+  IMUTransmit(sensor_addr, CTRL4_C, 0x08); // Mask DRDY on wake up
+  IMUTransmit(sensor_addr, CTRL5_C, 0x00); // Set rounding for gyro & accel
+  IMUTransmit(sensor_addr, CTRL6_C, 0x00); // Gyro triggers, high performance for Accel
+
+  delay(100);
 }
 
 // Start up accel, gyro, interrupts, and configure IMU
@@ -83,9 +94,9 @@ void pollSensor(uint8_t sensor_addr) {
   // Print results
   Serial.print("Accel X: "); Serial.print(ax);
   Serial.print(" Y: "); Serial.print(ay);
-  Serial.print(" Z: "); Serial.println(az);
+  Serial.print(" Z: "); Serial.print(az);
 
-  Serial.print("Gyro  X: "); Serial.print(gx);
+  Serial.print(" - Gyro  X: "); Serial.print(gx);
   Serial.print(" Y: "); Serial.print(gy);
   Serial.print(" Z: "); Serial.println(gz);
 

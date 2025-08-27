@@ -17,6 +17,7 @@ void startScreen(){
   Serial.print("LOCK:  Prevent data from being output to the terminal. \n");
   Serial.print("ADDR:  Get the addresses of all sensors connected to board. \n");
   Serial.print("POLL:  Start/Stop the sensor from polling continuously. \n");
+  Serial.print("HELP:  Print start screen again. \n");
   Serial.print("===================================================================== \n");
 }
 
@@ -25,6 +26,7 @@ Commands parseCommand(const String &cmd) {
   if (cmd == "FREE") return CMD_FREE;
   if (cmd == "LOCK") return CMD_LOCK;
   if (cmd == "POLL") return CMD_POLL;
+  if (cmd == "HELP") return CMD_HELP;
   return CMD_UNKNOWN;
 }
 
@@ -49,6 +51,9 @@ void CommandChecker() {
     case CMD_POLL:
       if (pollSens){ pollSens = false; Serial.print("Polling locked. \n");}
       else { pollSens = true; Serial.print("Polling opened. \n");}
+      break;
+    case CMD_HELP:
+      startScreen();
       break;
     default:
       Serial.print("Unknown command: "); Serial.println(cmd);
