@@ -187,3 +187,47 @@ void pollSensor(uint8_t sensor_addr) {
   delay(50);
 }
 
+void transmitData(uint8_t sensor_addr) {
+    uint8_t raw[6];
+
+    // ----- Read accelerometer -----
+    Wire.beginTransmission(sensor_addr);
+    Wire.write(OUTX_L_XL);  // start at accel X low
+    Wire.endTransmission(false);
+    Wire.requestFrom(sensor_addr, (uint8_t)6);
+
+    for (int i = 0; i < 6; i++) raw[i] = Wire.read();
+    int16_t ax_raw = (int16_t)(raw[1] << 8 | raw[0]);
+    int16_t ay_raw = (int16_t)(raw[3] << 8 | raw[2]);
+    int16_t az_raw = (int16_t)(raw[5] << 8 | raw[4]);
+
+    float ax = ax_raw * scale_XL - accelBiasX;  
+    float ay = ay_raw * scale_XL - accelBiasY;
+    float az = az_raw * scale_XL - accelBiasZ;
+
+    // ----- Read gyroscope -----
+    Wire.beginTransmission(sensor_addr);
+    Wire.write(OUTX_L_G);  // start at gyro X low
+    Wire.endTransmission(false);
+    Wire.requestFrom(sensor_addr, (uint8_t)6);
+
+    for (int i = 0; i < 6; i++) raw[i] = Wire.read();
+    int16_t gx_raw = (int16_t)(raw[1] << 8 | raw[0]);
+    int16_t gy_raw = (int16_t)(raw[3] << 8 | raw[2]);
+    int16_t gz_raw = (int16_t)(raw[5] << 8 | raw[4]);
+
+    float gx = gx_raw * scale_G - gyroBiasX;
+    float gy = gy_raw * scale_G - gyroBiasY;
+    float gz = gz_raw * scale_G - gyroBiasZ;
+
+    // ----- Send CSV data over Serial (Python-friendly) -----
+    Serial.print(ax); Serial.print(",");
+    Serial.print(ay); Serial.print(",");
+    Serial.print(az); Serial.print(",");
+    Serial.print(gx); Serial.print(",");
+    Serial.print(gy); Serial.print(",");
+    Serial.println(gz);  // newline signals end of row
+
+    delay(50);
+}
+

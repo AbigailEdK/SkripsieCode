@@ -20,7 +20,8 @@ void loop() {
 
   if (Output) { // If data is allowed to be output to terminal
     if (pollSens) { // Continuously poll sensors (use without interrupts); set with POLL command
-      pollSensor(LSM_ADR);
+      // pollSensor(LSM_ADR);
+      transmitData(LSM_ADR);
       // delay(1000);
     }
 

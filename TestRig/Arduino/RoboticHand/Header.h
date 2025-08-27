@@ -42,5 +42,6 @@ void IMUMasterConfig(uint8_t sensor_addr);
 void IMUControlStart(uint8_t sensor_addr);
 void IMUStart(uint8_t sensor_addr);
 void pollSensor(uint8_t sensor_addr);
+void transmitData(uint8_t sensor_addr);
 
 #endif // Header.h    // Put this line at the end of your file.
