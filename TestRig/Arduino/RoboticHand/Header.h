@@ -12,6 +12,12 @@ enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP }
 extern volatile bool  pollSens;
 extern float scale_XL;
 extern float scale_G;
+extern float gyroBiasX;
+extern float gyroBiasY;
+extern float gyroBiasZ;
+extern float accelBiasX;
+extern float accelBiasY;
+extern float accelBiasZ;
 
 // Admin Functions -------------------------------------
 void startScreen();
@@ -30,6 +36,8 @@ void muxSearcher();
 void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, uint16_t wait_ms = 50);
 void IMUAccelStart(uint8_t sensor_addr);
 void IMUGyroStart(uint8_t sensor_addr);
+void IMUcalibrateGyro(uint8_t sensor_addr, uint16_t samples = 500, uint16_t delay_ms = 5);
+void IMUcalibrateAccel(uint8_t sensor_addr, uint16_t samples = 500, uint16_t delay_ms = 5);
 void IMUMasterConfig(uint8_t sensor_addr);
 void IMUControlStart(uint8_t sensor_addr);
 void IMUStart(uint8_t sensor_addr);

@@ -7,6 +7,14 @@ float imuData[6];
 float scale_XL = 0.000244f;
 float scale_G  = 0.035f;
 
+float accelBiasX = 0;
+float accelBiasY = 0;
+float accelBiasZ = 0;
+
+float gyroBiasX = 0;
+float gyroBiasY = 0;
+float gyroBiasZ = 0;
+
 // FUNCTIONS -------------------------------------------
 // Transmission to IMU
 void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, uint16_t wait_ms) {
@@ -20,10 +28,46 @@ void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, ui
 // Wake accelerometer from sleep
 void IMUAccelStart(uint8_t sensor_addr) {
   IMUTransmit(sensor_addr, CTRL1_XL, 0x7C); // 883 Hz, 8g, 400 Hz filter
-  IMUTransmit(sensor_addr, CTRL8_XL, 0x00); // LPF settings
+  IMUTransmit(sensor_addr, CTRL8_XL, 0x01); // LPF settings
   IMUTransmit(sensor_addr, CTRL9_XL, 0x38); // Axis enables; magnetometer correction
 
   delay(100);
+}
+
+void IMUcalibrateAccel(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms) {
+    int32_t sumX = 0, sumY = 0, sumZ = 0;
+    uint8_t raw[6];
+
+    Serial.println("Calibrating accelerometer, keep sensor stationary...");
+
+    for (uint16_t i = 0; i < samples; i++) {
+        // Read accel
+        Wire.beginTransmission(sensor_addr);
+        Wire.write(OUTX_L_XL);
+        Wire.endTransmission(false);
+        Wire.requestFrom(sensor_addr, (uint8_t)6);
+
+        for (int j = 0; j < 6; j++) raw[j] = Wire.read();
+
+        int16_t ax = (int16_t)(raw[1] << 8 | raw[0]);
+        int16_t ay = (int16_t)(raw[3] << 8 | raw[2]);
+        int16_t az = (int16_t)(raw[5] << 8 | raw[4]);
+
+        sumX += ax;
+        sumY += ay;
+        sumZ += az;
+
+        delay(delay_ms);
+    }
+
+    // Compute average in g
+    accelBiasX = (float)sumX / samples * scale_XL;
+    accelBiasY = (float)sumY / samples * scale_XL;
+    accelBiasZ = (float)sumZ / samples * scale_XL - 1.0f;  // subtract 1g for gravity
+
+    Serial.print("Accel bias X: "); Serial.println(accelBiasX);
+    Serial.print("Accel bias Y: "); Serial.println(accelBiasY);
+    Serial.print("Accel bias Z: "); Serial.println(accelBiasZ);
 }
 
 // Wake gyroscope from sleep
@@ -33,6 +77,41 @@ void IMUGyroStart(uint8_t sensor_addr) {
   IMUTransmit(sensor_addr, CTRL10_C, 0x3C); // Axis enables, accel filter enable
 
   delay(100);
+}
+
+void IMUcalibrateGyro(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms) {
+    int32_t sumX = 0, sumY = 0, sumZ = 0;
+    uint8_t raw[6];
+
+    Serial.println("Calibrating gyroscope, keep sensor stationary...");
+
+    for (uint16_t i = 0; i < samples; i++) {
+        // Read gyro
+        Wire.beginTransmission(sensor_addr);
+        Wire.write(OUTX_L_G);
+        Wire.endTransmission(false);
+        Wire.requestFrom(sensor_addr, (uint8_t)6);
+
+        for (int j = 0; j < 6; j++) raw[j] = Wire.read();
+
+        int16_t gx = (int16_t)(raw[1] << 8 | raw[0]);
+        int16_t gy = (int16_t)(raw[3] << 8 | raw[2]);
+        int16_t gz = (int16_t)(raw[5] << 8 | raw[4]);
+
+        sumX += gx;
+        sumY += gy;
+        sumZ += gz;
+
+        delay(delay_ms);
+    }
+
+    gyroBiasX = (float)sumX / samples * scale_G;
+    gyroBiasY = (float)sumY / samples * scale_G;
+    gyroBiasZ = (float)sumZ / samples * scale_G;
+
+    Serial.print("Gyro bias X: "); Serial.println(gyroBiasX);
+    Serial.print("Gyro bias Y: "); Serial.println(gyroBiasY);
+    Serial.print("Gyro bias Z: "); Serial.println(gyroBiasZ);
 }
 
 void IMUMasterConfig(uint8_t sensor_addr) {
@@ -56,42 +135,47 @@ void IMUStart(uint8_t sensor_addr) {
   IMUGyroStart(sensor_addr);       // Initialize gyroscope
   IMUMasterConfig(sensor_addr);    // Configure master settings
   IMUControlStart(sensor_addr);    // General IMU control
+
+  IMUcalibrateAccel(sensor_addr);
+  IMUcalibrateGyro(sensor_addr);
 }
 
 void pollSensor(uint8_t sensor_addr) {
   digitalWrite(LED_PIN, !digitalRead(LED_PIN));
-  uint8_t raw[12];
 
-  // Burst read accel + gyro in one go
+  uint8_t raw[6];
+
+  // ----- Read accelerometer -----
   Wire.beginTransmission(sensor_addr);
   Wire.write(OUTX_L_XL);  // start at accel X low
   Wire.endTransmission(false);
-  Wire.requestFrom(sensor_addr, (uint8_t)12);
+  Wire.requestFrom(sensor_addr, (uint8_t)6);
 
-  for (int i = 0; i < 12; i++) {
-    raw[i] = Wire.read();
-  }
-
-  // Combine accel
+  for (int i = 0; i < 6; i++) raw[i] = Wire.read();
   int16_t ax_raw = (int16_t)(raw[1] << 8 | raw[0]);
   int16_t ay_raw = (int16_t)(raw[3] << 8 | raw[2]);
   int16_t az_raw = (int16_t)(raw[5] << 8 | raw[4]);
 
-  // Combine gyro
-  int16_t gx_raw = (int16_t)(raw[7] << 8 | raw[6]);
-  int16_t gy_raw = (int16_t)(raw[9] << 8 | raw[8]);
-  int16_t gz_raw = (int16_t)(raw[11] << 8 | raw[10]);
+  float ax = ax_raw * scale_XL - accelBiasX;  
+  float ay = ay_raw * scale_XL - accelBiasY;
+  float az = az_raw * scale_XL - accelBiasZ;
 
-  // Apply scaling 
-  float ax = ax_raw * scale_XL;  
-  float ay = ay_raw * scale_XL;
-  float az = az_raw * scale_XL;
+  // ----- Read gyroscope -----
+  Wire.beginTransmission(sensor_addr);
+  Wire.write(OUTX_L_G);  // start at gyro X low
+  Wire.endTransmission(false);
+  Wire.requestFrom(sensor_addr, (uint8_t)6);
 
-  float gx = gx_raw * scale_G;     
-  float gy = gy_raw * scale_G;
-  float gz = gz_raw * scale_G;
+  for (int i = 0; i < 6; i++) raw[i] = Wire.read();
+  int16_t gx_raw = (int16_t)(raw[1] << 8 | raw[0]);
+  int16_t gy_raw = (int16_t)(raw[3] << 8 | raw[2]);
+  int16_t gz_raw = (int16_t)(raw[5] << 8 | raw[4]);
 
-  // Print results
+  float gx = gx_raw * scale_G - gyroBiasX;
+  float gy = gy_raw * scale_G - gyroBiasY;
+  float gz = gz_raw * scale_G - gyroBiasZ;
+
+  // ----- Print results -----
   Serial.print("Accel X: "); Serial.print(ax);
   Serial.print(" Y: "); Serial.print(ay);
   Serial.print(" Z: "); Serial.print(az);
@@ -102,3 +186,4 @@ void pollSensor(uint8_t sensor_addr) {
 
   delay(50);
 }
+
