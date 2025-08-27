@@ -48,7 +48,8 @@ void loop() {
 
   // If data is allowed to be output to terminal
   if (Output){
-    
+    // Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
+    // Serial.print(" IntPin: "); Serial.print(digitalRead(INT1_PIN)); Serial.print(" \n ");
     // Get data from sensor 1
     if (DRDY_int1 && !pollSens){
       // checkF1(); // Read and print data for F1
@@ -70,6 +71,8 @@ void loop() {
       Serial.print(" Y: "); Serial.print(gy);
       Serial.print(" Z: "); Serial.println(gz);
       DRDY_int1 = false; // Reset flag
+      Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
+      Serial.print(" IntPin: "); Serial.print(digitalRead(INT1_PIN)); Serial.print(" \n ");
     }
 
 
@@ -85,8 +88,6 @@ void loop() {
 
     // delay(10); // ~100 Hz
     // Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
-    
-    delay(1000);
   }
 }
 

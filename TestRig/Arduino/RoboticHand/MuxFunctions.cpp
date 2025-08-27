@@ -7,7 +7,7 @@ void muxStartup(){
   for (uint8_t ch = 0; ch < 7; ch++){
     selectMuxChannel(ch); // Select mux channel to communicate with
     delay(10);            // Delay for switching to happen 
-    IMUStart(LSM_ADR, INT1_PIN); // Start up sensor
+    IMUStart(LSM_ADR); // Start up sensor
   }
 }
 

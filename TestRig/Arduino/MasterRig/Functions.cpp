@@ -98,14 +98,16 @@ void messageTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message
 
 // Wake accelerometer from sleep
 void AccelStart(uint8_t sensor_addr){
-  messageTransmit(sensor_addr, CTRL1_XL, 0x7C); // 883 Hz, 8g
+  // messageTransmit(sensor_addr, CTRL1_XL, 0x7C); // 883 Hz, 8g
+  messageTransmit(sensor_addr, CTRL1_XL, 0x10); // 12.5 Hz, 2g
   messageTransmit(sensor_addr, CTRL8_XL, 0x09); // Enable LPF
   // messageTransmit(sensor_addr, CTRL9_XL, 0x38); // Enable measurements of accelerometer
 }
 
 // Wake gyroscope from sleep
 void GyroStart(uint8_t sensor_addr){
-  messageTransmit(sensor_addr, CTRL2_G, 0x78); // 833 Hz, 1000 dps
+  // messageTransmit(sensor_addr, CTRL2_G, 0x78); // 833 Hz, 1000 dps
+  messageTransmit(sensor_addr, CTRL2_G, 0x10); // 12.5 Hz, 245 dps
   messageTransmit(sensor_addr, CTRL4_C, 0x02); // Enable LPF1
   messageTransmit(sensor_addr, CTRL6_C, 0x15); // FTYPE = 01. 195 Hz cutoff
   messageTransmit(sensor_addr, CTRL7_G, 0x00); // Normal, no HPF

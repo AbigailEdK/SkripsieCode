@@ -6,8 +6,8 @@
 #include <Arduino.h>
 
 // PINS ------------------------------------------------
-#define I2C_SDA 8
-#define I2C_SCL 9
+#define I2C_SDA 5
+#define I2C_SCL 6
 #define LED_PIN 13
 
 // INTERRUPT PINS --------------------------------------

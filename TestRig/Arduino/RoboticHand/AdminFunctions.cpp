@@ -3,10 +3,8 @@
 #include "IMUAddresses.h"
 
 // VARIABLES -------------------------------------------
-volatile bool SendData = false;
 volatile bool Output = false;
 volatile bool pollSens = false;
-
 
 // FUNCTIONS -------------------------------------------
 
@@ -17,23 +15,15 @@ void startScreen(){
   Serial.print("===================================================================== \n");
   Serial.print("FREE:  Allow data to be output to the terminal.\n");
   Serial.print("LOCK:  Prevent data from being output to the terminal. \n");
-  Serial.print("START: Allow data to be streamed from sensor. \n");
-  Serial.print("STOP:  Prevent data from being streamed from sensor. \n");
   Serial.print("ADDR:  Get the addresses of all sensors connected to board. \n");
-  Serial.print("SDATA: See if sensor is allowed to output data. \n");
-  Serial.print("DRDY:  See the current interrupt flag of the sensor. \n");
   Serial.print("POLL:  Start/Stop the sensor from polling continuously. \n");
   Serial.print("===================================================================== \n");
 }
 
 Commands parseCommand(const String &cmd) {
-  if (cmd == "START") return CMD_START;
-  if (cmd == "STOP") return CMD_STOP;
   if (cmd == "ADDR") return CMD_ADDR;
   if (cmd == "FREE") return CMD_FREE;
   if (cmd == "LOCK") return CMD_LOCK;
-  if (cmd == "SDATA") return CMD_SDATA;
-  if (cmd == "DRDY") return CMD_DRDY;
   if (cmd == "POLL") return CMD_POLL;
   return CMD_UNKNOWN;
 }
@@ -44,14 +34,6 @@ void CommandChecker() {
   cmd.trim();
 
   switch(parseCommand(cmd)) {
-    case CMD_START:
-      SendData = true;
-      Serial.println("Data streaming started. \n");
-      break;
-    case CMD_STOP:
-      SendData = false;
-      Serial.println("Data streaming stopped. \n");
-      break;
     case CMD_ADDR:
       I2C_AddressFinder();
       break;
@@ -64,12 +46,6 @@ void CommandChecker() {
       Output = false;
       Serial.print("Terminal locked. \n");
       break;
-    case CMD_SDATA:
-      Serial.print(" SendData: "); Serial.print(SendData); Serial.print(" \n ");
-      break;
-    case CMD_DRDY:
-      Serial.print(" DataReady: "); Serial.print(DRDY_int1); Serial.print(" \n ");
-      break;
     case CMD_POLL:
       if (pollSens){ pollSens = false; Serial.print("Polling locked. \n");}
       else { pollSens = true; Serial.print("Polling opened. \n");}
@@ -80,12 +56,15 @@ void CommandChecker() {
   }
 }
 
-// Read sensor data from registers
+// Read sensor data from registers (single I2C bus version)
 int16_t read16(uint8_t sensor_addr, uint8_t reg){
   Wire.beginTransmission(sensor_addr);
   Wire.write(reg);
   Wire.endTransmission(false);
   Wire.requestFrom(sensor_addr, (uint8_t)2);
+  
+  if (Wire.available() < 2) return 0; // safety check
+
   uint8_t l = Wire.read();
   uint8_t h = Wire.read();
   return (int16_t)(h << 8 | l);

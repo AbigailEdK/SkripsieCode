@@ -5,6 +5,7 @@
 
 void setup() {
   Wire.begin(SDA_PIN, SCL_PIN); //Start I2C using chosen pins
+  Wire.begin(SDA_PIN, SCL_PIN); //Start I2C using chosen pins
   Serial.begin(115200); //Open serial monitor
   while(!Serial); //Wait for serial
   Serial.println("I2C Scanner starting...");
