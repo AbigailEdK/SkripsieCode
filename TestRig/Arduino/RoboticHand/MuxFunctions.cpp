@@ -37,8 +37,8 @@ void muxSearcher(){
 
     if (Wire.available()) {         // If data received, display it
       uint8_t whoami = Wire.read();
-      Serial.print("Channel "); Serial.print(ch);
-      Serial.print(" WHO_AM_I: 0x"); Serial.println(whoami, HEX);
+      BTSerial.print("Channel "); BTSerial.print(ch);
+      BTSerial.print(" WHO_AM_I: 0x"); BTSerial.println(whoami, HEX);
     } 
   }
 }

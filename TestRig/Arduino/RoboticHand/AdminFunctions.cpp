@@ -12,15 +12,15 @@ volatile bool pollSens = false;
 
 // Startup message of commands
 void startScreen(){
-  Serial.print("===================================================================== \n");
-  Serial.print("---------------------LIST OF AVAILABLE COMMANDS:--------------------- \n");
-  Serial.print("===================================================================== \n");
-  Serial.print("FREE:  Allow data to be output to the terminal.\n");
-  Serial.print("LOCK:  Prevent data from being output to the terminal. \n");
-  Serial.print("ADDR:  Get the addresses of all sensors connected to board. \n");
-  Serial.print("POLL:  Start/Stop the sensor from polling continuously. \n");
-  Serial.print("HELP:  Print start screen again. \n");
-  Serial.print("===================================================================== \n");
+  BTSerial.print("===================================================================== \n");
+  BTSerial.print("---------------------LIST OF AVAILABLE COMMANDS:--------------------- \n");
+  BTSerial.print("===================================================================== \n");
+  BTSerial.print("FREE:  Allow data to be output to the terminal.\n");
+  BTSerial.print("LOCK:  Prevent data from being output to the terminal. \n");
+  BTSerial.print("ADDR:  Get the addresses of all sensors connected to board. \n");
+  BTSerial.print("POLL:  Start/Stop the sensor from polling continuously. \n");
+  BTSerial.print("HELP:  Print start screen again. \n");
+  BTSerial.print("===================================================================== \n");
 }
 
 Commands parseCommand(const String &cmd) {
@@ -43,22 +43,22 @@ void CommandChecker() {
       break;
     case CMD_FREE:
       Output = true;
-      Serial.print("Terminal opened. \n");
+      BTSerial.print("Terminal opened. \n");
       delay(1000);
       break;
     case CMD_LOCK:
       Output = false;
-      Serial.print("Terminal locked. \n");
+      BTSerial.print("Terminal locked. \n");
       break;
     case CMD_POLL:
-      if (pollSens){ pollSens = false; Serial.print("Polling locked. \n");}
-      else { pollSens = true; Serial.print("Polling opened. \n");}
+      if (pollSens){ pollSens = false; BTSerial.print("Polling locked. \n");}
+      else { pollSens = true; BTSerial.print("Polling opened. \n");}
       break;
     case CMD_HELP:
       startScreen();
       break;
     default:
-      Serial.print("Unknown command: "); Serial.println(cmd);
+      BTSerial.print("Unknown command: "); BTSerial.println(cmd);
       break;
   }
 }
@@ -102,10 +102,10 @@ void I2C_AddressFinder() {
     Wire.beginTransmission(address);            //Sends START condition
     error = Wire.endTransmission();             //Tries to complete transmission
     if (error == 0) {                           //Device is present (device ACKs)
-      Serial.print("I2C device found at 0x");
-      Serial.println(address, HEX);
+      BTSerial.print("I2C device found at 0x");
+      BTSerial.println(address, HEX);
       nDevices++;
     }
   }
-  if(nDevices == 0) Serial.println("No I2C devices found");
+  if(nDevices == 0) BTSerial.println("No I2C devices found");
 }

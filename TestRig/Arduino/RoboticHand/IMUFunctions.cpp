@@ -32,7 +32,7 @@ void IMUcalibrateAccel(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms)
     int32_t sumX = 0, sumY = 0, sumZ = 0;
     uint8_t raw[6];
 
-    Serial.println("Calibrating accelerometer, keep sensor stationary...");
+    BTSerial.println("Calibrating accelerometer, keep sensor stationary...");
 
     for (uint16_t i = 0; i < samples; i++) {
         // Read accel
@@ -59,9 +59,9 @@ void IMUcalibrateAccel(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms)
     XLBiasY = (float)sumY / samples * scale_XL;
     XLBiasZ = (float)sumZ / samples * scale_XL - 1.0f;  // subtract 1g for gravity
 
-    Serial.print("Accel bias X: "); Serial.println(XLBiasX);
-    Serial.print("Accel bias Y: "); Serial.println(XLBiasY);
-    Serial.print("Accel bias Z: "); Serial.println(XLBiasZ);
+    BTSerial.print("Accel bias X: "); BTSerial.println(XLBiasX);
+    BTSerial.print("Accel bias Y: "); BTSerial.println(XLBiasY);
+    BTSerial.print("Accel bias Z: "); BTSerial.println(XLBiasZ);
 }
 
 // Wake gyroscope from sleep
@@ -77,7 +77,7 @@ void IMUcalibrateGyro(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms) 
     int32_t sumX = 0, sumY = 0, sumZ = 0;
     uint8_t raw[6];
 
-    Serial.println("Calibrating gyroscope, keep sensor stationary...");
+    BTSerial.println("Calibrating gyroscope, keep sensor stationary...");
 
     for (uint16_t i = 0; i < samples; i++) {
         // Read gyro
@@ -103,9 +103,9 @@ void IMUcalibrateGyro(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms) 
     GBiasY = (float)sumY / samples * scale_G;
     GBiasZ = (float)sumZ / samples * scale_G;
 
-    Serial.print("Gyro bias X: "); Serial.println(GBiasX);
-    Serial.print("Gyro bias Y: "); Serial.println(GBiasY);
-    Serial.print("Gyro bias Z: "); Serial.println(GBiasZ);
+    BTSerial.print("Gyro bias X: "); BTSerial.println(GBiasX);
+    BTSerial.print("Gyro bias Y: "); BTSerial.println(GBiasY);
+    BTSerial.print("Gyro bias Z: "); BTSerial.println(GBiasZ);
 }
 
 void IMUMasterConfig(uint8_t sensor_addr) {
@@ -129,11 +129,11 @@ void IMUStart(uint8_t sensor_addr) {
   IMUGyroStart(sensor_addr);       // Initialize gyroscope
   IMUMasterConfig(sensor_addr);    // Configure master settings
   IMUControlStart(sensor_addr);    // General IMU control
-  Serial.println("IMU initialised.");
+  BTSerial.println("IMU initialised.");
 
   IMUcalibrateAccel(sensor_addr);
   IMUcalibrateGyro(sensor_addr);
-  Serial.println("IMU calibrated.");
+  BTSerial.println("IMU calibrated.");
 }
 
 void IMUPoll(uint8_t sensor_addr) {
@@ -172,13 +172,13 @@ void IMUPoll(uint8_t sensor_addr) {
   float gz = gz_raw * scale_G - GBiasZ;
 
   // ----- Print results -----
-  Serial.print("Accel X: "); Serial.print(ax);
-  Serial.print(" Y: "); Serial.print(ay);
-  Serial.print(" Z: "); Serial.print(az);
+  BTSerial.print("Accel X: "); BTSerial.print(ax);
+  BTSerial.print(" Y: "); BTSerial.print(ay);
+  BTSerial.print(" Z: "); BTSerial.print(az);
 
-  Serial.print(" - Gyro  X: "); Serial.print(gx);
-  Serial.print(" Y: "); Serial.print(gy);
-  Serial.print(" Z: "); Serial.println(gz);
+  BTSerial.print(" - Gyro  X: "); BTSerial.print(gx);
+  BTSerial.print(" Y: "); BTSerial.print(gy);
+  BTSerial.print(" Z: "); BTSerial.println(gz);
 
   delay(50);
 }
@@ -217,12 +217,12 @@ void IMUTransmit(uint8_t sensor_addr) {
     float gz = gz_raw * scale_G - GBiasZ;
 
     // ----- Send CSV data over Serial (Python-friendly) -----
-    Serial.print(ax); Serial.print(",");
-    Serial.print(ay); Serial.print(",");
-    Serial.print(az); Serial.print(",");
-    Serial.print(gx); Serial.print(",");
-    Serial.print(gy); Serial.print(",");
-    Serial.println(gz);  // newline signals end of row
+    BTSerial.print(ax); BTSerial.print(",");
+    BTSerial.print(ay); BTSerial.print(",");
+    BTSerial.print(az); BTSerial.print(",");
+    BTSerial.print(gx); BTSerial.print(",");
+    BTSerial.print(gy); BTSerial.print(",");
+    BTSerial.println(gz);  // newline signals end of row
 
     delay(50);
 }

@@ -5,18 +5,18 @@
 #include "AHRSAddresses.h"
 
 void setup() {
-  Serial.println("Booting device. Please remain still, with palm on flat surface.");
+  BTSerial.println("Booting device. Please remain still, with palm on flat surface.");
   delay(5000); // delay for 5 seconds
 
   BTSerial.begin("ESP32_S3");  // Bluetooth device setup
 
   I2C_init(I2C_SDA, I2C_SCL); // Initialise I2C protocol
   delay(50); // give mux time to wake up
-  Serial.println("I2C initialised.");
+  BTSerial.println("I2C initialised.");
 
   // Cycle through mux channels and start up all sensors
   muxStartup();
-  Serial.println("All sensors initialised and calibrated.");
+  BTSerial.println("All sensors initialised and calibrated.");
   
   startScreen();
 }

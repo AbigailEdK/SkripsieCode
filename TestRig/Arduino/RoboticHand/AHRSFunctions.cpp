@@ -142,12 +142,12 @@ void AHRSStart(){
   AHRSAccelStart(AHRS_ADR);
   AHRSGyroStart(AHRS_ADR);
   AHRSMagStart(MAG_ADR);
-  Serial.println("AHRS initialised.");
+  BTSerial.println("AHRS initialised.");
 
   AHRScalibrateAccel(AHRS_ADR);
   AHRScalibrateGyro(AHRS_ADR);
   AHRScalibrateMag(MAG_ADR);
-  Serial.println("AHRS calibrated.");
+  BTSerial.println("AHRS calibrated.");
 }
 
 void AHRSPoll(uint8_t sensor_addr) {
@@ -197,15 +197,15 @@ void AHRSPoll(uint8_t sensor_addr) {
   float mz = mz_raw - magBiasZ;
 
   // ----- Print / transmit CSV -----
-  Serial.print(ax); Serial.print(",");
-  Serial.print(ay); Serial.print(",");
-  Serial.print(az); Serial.print(",");
-  Serial.print(gx); Serial.print(",");
-  Serial.print(gy); Serial.print(",");
-  Serial.print(gz); Serial.print(",");
-  Serial.print(mx); Serial.print(",");
-  Serial.print(my); Serial.print(",");
-  Serial.println(mz);
+  BTSerial.print(ax); BTSerial.print(",");
+  BTSerial.print(ay); BTSerial.print(",");
+  BTSerial.print(az); BTSerial.print(",");
+  BTSerial.print(gx); BTSerial.print(",");
+  BTSerial.print(gy); BTSerial.print(",");
+  BTSerial.print(gz); BTSerial.print(",");
+  BTSerial.print(mx); BTSerial.print(",");
+  BTSerial.print(my); BTSerial.print(",");
+  BTSerial.println(mz);
 
   delay(50);
 }
