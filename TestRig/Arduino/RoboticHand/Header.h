@@ -45,6 +45,7 @@ void SensorTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message,
 void muxStartup();
 void selectMuxChannel(uint8_t channel);
 void muxSearcher();
+void MUXreadSensors()
 
 // IMU Functions ---------------------------------------
 void IMUAccelStart(uint8_t sensor_addr);

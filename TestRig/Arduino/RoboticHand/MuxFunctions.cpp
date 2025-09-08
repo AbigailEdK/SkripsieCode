@@ -42,3 +42,12 @@ void muxSearcher(){
     } 
   }
 }
+
+void MUXreadSensors(){
+  selectMuxChannel(ch); // Select mux channel to communicate with
+  delay(10);            // Delay for switching to happen 
+  
+  if (ch == P1){ AHRSPoll(AHRS_ADR);}   // Read data from AHRS sensor
+  else { IMUTransmit(LSM_ADR);}         // Read data from all IMUs
+}
+
