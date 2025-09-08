@@ -1,6 +1,7 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "AHRSAddresses.h"
 
 // VARIABLES -------------------------------------------
 volatile bool Output = false;
@@ -59,6 +60,15 @@ void CommandChecker() {
       Serial.print("Unknown command: "); Serial.println(cmd);
       break;
   }
+}
+
+// Transmission to sensor / mux
+void SensorTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, uint16_t wait_ms) {
+  Wire.beginTransmission(sensor_addr);
+  Wire.write(register_addr);
+  Wire.write(message);
+  Wire.endTransmission();
+  delay(wait_ms);
 }
 
 // Read sensor data from registers (single I2C bus version)

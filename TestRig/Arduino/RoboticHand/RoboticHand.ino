@@ -1,6 +1,7 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "AHRSAddresses.h"
 
 void setup() {
   I2C_init(I2C_SDA, I2C_SCL); // Initialise I2C protocol
