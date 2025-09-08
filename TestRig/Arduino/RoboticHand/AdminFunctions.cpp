@@ -1,6 +1,7 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "MuxAddresses.h"
 #include "AHRSAddresses.h"
 
 // VARIABLES -------------------------------------------

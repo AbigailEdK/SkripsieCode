@@ -1,15 +1,20 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "MuxAddresses.h"
 #include "AHRSAddresses.h"
 
 void setup() {
+  Serial.println("Booting device. Please remain still, with palm on flat surface.");
+  delay(5000); // delay for 5 seconds
+
   I2C_init(I2C_SDA, I2C_SCL); // Initialise I2C protocol
-  delay(50); // give sensor time to wake up
+  delay(50); // give mux time to wake up
   Serial.println("I2C initialised.");
 
-  IMUStart(LSM_ADR); // Initialise sensor 1
-  Serial.println("IMU set up.");
+  // Cycle through mux channels and start up all sensors
+  muxStartup();
+  Serial.println("All sensors initialised and calibrated. Proceed.");
   
   startScreen();
 }
@@ -20,11 +25,11 @@ void loop() {
   }
 
   if (Output) { // If data is allowed to be output to terminal
-    if (pollSens) { // Continuously poll sensors (use without interrupts); set with POLL command
-      // pollSensor(LSM_ADR);
-      transmitData(LSM_ADR);
-      // delay(1000);
-    }
+    // if (pollSens) { // Continuously poll sensors (use without interrupts); set with POLL command
+    //   // pollSensor(LSM_ADR);
+    //   transmitData(LSM_ADR);
+    //   // delay(1000);
+    // }
 
   }
 }

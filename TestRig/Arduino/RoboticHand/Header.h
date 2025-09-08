@@ -6,18 +6,31 @@
 #include <Arduino.h>
 
 // EXTERNAL VARIABLES ----------------------------------
-extern float imuData[6]; 
 extern volatile bool  Output;
 enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP };
 extern volatile bool  pollSens;
-extern float scale_XL;
-extern float scale_G;
-extern float gyroBiasX;
-extern float gyroBiasY;
-extern float gyroBiasZ;
-extern float accelBiasX;
-extern float accelBiasY;
-extern float accelBiasZ;
+
+// IMU VARIABLES
+extern float imuData[6];  
+extern float scale_XL = 0.000244f;
+extern float scale_G  = 0.035f;
+extern float XLBiasX = 0;
+extern float XLBiasY = 0;
+extern float XLBiasZ = 0;
+extern float GBiasX = 0;
+extern float GBiasY = 0;
+extern float GBiasZ = 0;
+
+// AHRS VARIABLES
+extern float ahrsData[6];  
+extern float scale_ACCEL = 0.000244f;
+extern float scale_GYRO  = 0.035f;
+extern float accelBiasX = 0;
+extern float accelBiasY = 0;
+extern float accelBiasZ = 0;
+extern float gyroBiasX = 0;
+extern float gyroBiasY = 0;
+extern float gyroBiasZ = 0;
 
 // Admin Functions -------------------------------------
 void startScreen();
@@ -48,10 +61,11 @@ void IMUTransmit(uint8_t sensor_addr);
 void AHRSAccelStart(uint8_t sensor_addr);
 void AHRSGyroStart(uint8_t sensor_addr);
 void AHRSMagStart(uint8_t sensor_addr);
+void AHRSControlStart(uint8_t sensor_addr);
 void AHRScalibrateGyro(uint8_t sensor_addr, uint16_t samples = 500, uint16_t delay_ms = 5);
 void AHRScalibrateAccel(uint8_t sensor_addr, uint16_t samples = 500, uint16_t delay_ms = 5);
 void AHRScalibrateMag(uint8_t sensor_addr, uint16_t samples = 500, uint16_t delay_ms = 5);
-void AHRSStart(uint8_t sensor_addr);
+void AHRSStart();
 void AHRSPoll(uint8_t sensor_addr);
 void AHRSTransmit(uint8_t sensor_addr);
 

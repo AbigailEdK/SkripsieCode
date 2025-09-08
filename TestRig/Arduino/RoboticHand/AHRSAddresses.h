@@ -1,6 +1,10 @@
 #ifndef AHRSADDRESSES_H   // unique macro for this file
 #define AHRSADDRESSES_H
 
+// ADDRESSES -------------------------------------------
+#define AHRS_ADR 0x68
+#define MAG_ADR 0x0C
+
 // CONTROL REGISTERS -----------------------------------
 #define USER_CTRL 0x03
 #define PWR_MGMT_1 0x06

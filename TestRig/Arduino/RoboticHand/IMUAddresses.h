@@ -2,7 +2,6 @@
 #define IMUADDRESSES_H
 
 #define LSM_ADR 0x6B
-#define MUX_ADDR 0x70
 
 // FIFO REGISTERS --------------------------------------
 #define FIFO_CTRL1 0x06

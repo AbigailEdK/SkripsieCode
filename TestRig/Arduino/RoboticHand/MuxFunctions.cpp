@@ -1,6 +1,7 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "MuxAddresses.h"
 #include "AHRSAddresses.h"
 
 // Sensor initialiser through mux
@@ -8,7 +9,9 @@ void muxStartup(){
   for (uint8_t ch = 0; ch < 7; ch++){
     selectMuxChannel(ch); // Select mux channel to communicate with
     delay(10);            // Delay for switching to happen 
-    IMUStart(LSM_ADR);    // Start up sensor
+    
+    if (ch == P1){ AHRSStart();} // Start up AHRS
+    else { IMUStart(LSM_ADR);}   // Start up IMUs 
   }
 }
 

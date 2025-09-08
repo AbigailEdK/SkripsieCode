@@ -1,6 +1,7 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "MuxAddresses.h"
 #include "AHRSAddresses.h"
 
 // VARIABLES -------------------------------------------
@@ -128,13 +129,15 @@ void IMUStart(uint8_t sensor_addr) {
   IMUGyroStart(sensor_addr);       // Initialize gyroscope
   IMUMasterConfig(sensor_addr);    // Configure master settings
   IMUControlStart(sensor_addr);    // General IMU control
+  Serial.println("IMU initialised.");
 
   IMUcalibrateAccel(sensor_addr);
   IMUcalibrateGyro(sensor_addr);
+  Serial.println("IMU calibrated.");
 }
 
 void IMUPoll(uint8_t sensor_addr) {
-  digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+  // digitalWrite(LED_PIN, !digitalRead(LED_PIN));
 
   uint8_t raw[6];
 
