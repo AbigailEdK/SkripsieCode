@@ -136,6 +136,7 @@ void IMUStart(uint8_t sensor_addr) {
   BTSerial.println("IMU calibrated.");
 }
 
+// Output IMU values to terminal
 void IMUPoll(uint8_t sensor_addr) {
   // digitalWrite(LED_PIN, !digitalRead(LED_PIN));
 
@@ -183,6 +184,8 @@ void IMUPoll(uint8_t sensor_addr) {
   delay(50);
 }
 
+
+// Transmit IMU values in CSV format
 void IMUTransmit(uint8_t sensor_addr) {
     uint8_t raw[6];
 

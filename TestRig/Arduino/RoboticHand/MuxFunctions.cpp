@@ -44,10 +44,36 @@ void muxSearcher(){
 }
 
 void MUXreadSensors(){
-  selectMuxChannel(ch); // Select mux channel to communicate with
+  selectMuxChannel(P1); // Select P1 channel to communicate with
   delay(10);            // Delay for switching to happen 
-  
-  if (ch == P1){ AHRSPoll(AHRS_ADR);}   // Read data from AHRS sensor
-  else { IMUTransmit(LSM_ADR);}         // Read data from all IMUs
+  AHRSPoll(AHRS_ADR);   // Poll palm sensor
+  MUXreadIMUparser();   // Poll all IMUs
+}
+
+void MUXreadIMUparser(){
+  // Read F1
+  selectMuxChannel(F1);
+  delay(10);
+  IMUTransmit(LSM_ADR);
+
+  // Read F2
+  selectMuxChannel(F2);
+  delay(10);
+  IMUTransmit(LSM_ADR);
+
+  // Read F3
+  selectMuxChannel(F3);
+  delay(10);
+  IMUTransmit(LSM_ADR);
+
+  // Read F4
+  selectMuxChannel(F4);
+  delay(10);
+  IMUTransmit(LSM_ADR);
+
+  // Read F5
+  selectMuxChannel(F5);
+  delay(10);
+  IMUTransmit(LSM_ADR);
 }
 
