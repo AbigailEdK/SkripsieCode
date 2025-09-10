@@ -1,6 +1,6 @@
 import serial
 
-ser = serial.Serial('COM10', 115200, timeout=1)
+ser = serial.Serial('COM7', 115200, timeout=1)
 
 while True:
     line = ser.readline().decode('utf-8').strip()

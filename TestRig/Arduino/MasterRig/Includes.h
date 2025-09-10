@@ -106,6 +106,7 @@ void checkF1();
 Commands parseCommand(const String &cmd);
 void pollSensor(uint8_t sensor_addr);
 void startScreen();
+void IMUTransmit(uint8_t sensor_addr);
 
 void IRAM_ATTR int1_ISR();
 void IRAM_ATTR int2_ISR();

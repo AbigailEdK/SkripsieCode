@@ -1,79 +1,114 @@
-import socket
-import numpy as np
+from SerialFunctions import stream_serial
 from ahrs.filters import Madgwick
+import numpy as np
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d import Axes3D
-from matplotlib import animation
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+import matplotlib.animation as animation
 
-# ------------------- UDP Setup -------------------
-UDP_IP = "0.0.0.0"  # listen on all interfaces
-UDP_PORT = 1234
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-sock.bind((UDP_IP, UDP_PORT))
-
-# ------------------- Madgwick Filter -------------------
-madgwick = Madgwick(sampleperiod=1/100)  # match ESP32 rate
+# ----------------------------
+# Madgwick setup
+# ----------------------------
+madgwick = Madgwick()
+fs = 100.0  # IMU sampling rate (Hz)
 q = np.array([1.0, 0.0, 0.0, 0.0])
 
-# ------------------- Matplotlib 3D Setup -------------------
-fig = plt.figure()
-ax = fig.add_subplot(111, projection='3d')
-ax.set_xlim([-1, 1])
-ax.set_ylim([-1, 1])
-ax.set_zlim([-1, 1])
-ax.set_xlabel('X')
-ax.set_ylabel('Y')
-ax.set_zlabel('Z')
-ax.view_init(elev=20, azim=30)
+# ----------------------------
+# Cube definition
+# ----------------------------
+cube_definition = np.array([
+    [-1, -1, -1],
+    [+1, -1, -1],
+    [+1, +1, -1],
+    [-1, +1, -1],
+    [-1, -1, +1],
+    [+1, -1, +1],
+    [+1, +1, +1],
+    [-1, +1, +1]
+])
 
-# Cube vertices (unit cube centered at origin)
-vertices = np.array([[-0.5, -0.5, -0.5],
-                     [0.5, -0.5, -0.5],
-                     [0.5,  0.5, -0.5],
-                     [-0.5,  0.5, -0.5],
-                     [-0.5, -0.5,  0.5],
-                     [0.5, -0.5,  0.5],
-                     [0.5,  0.5,  0.5],
-                     [-0.5,  0.5,  0.5]])
+faces = [
+    [0,1,2,3],  # bottom
+    [4,5,6,7],  # top
+    [0,1,5,4],  # front
+    [2,3,7,6],  # back
+    [1,2,6,5],  # right
+    [4,7,3,0]   # left
+]
 
-# Cube edges (pairs of vertices)
-edges = [(0,1),(1,2),(2,3),(3,0),
-         (4,5),(5,6),(6,7),(7,4),
-         (0,4),(1,5),(2,6),(3,7)]
+face_colors = ["blue", "red", "lightgray", "lightgray", "lightgray", "lightgray"]
 
-lines = [ax.plot([], [], [], 'b')[0] for _ in edges]
-
-# ------------------- Quaternion to Rotation Matrix -------------------
+# ----------------------------
+# Quaternion → Rotation Matrix
+# ----------------------------
 def quat_to_rotmat(q):
     w, x, y, z = q
     return np.array([
-        [1-2*(y**2+z**2), 2*(x*y - z*w), 2*(x*z + y*w)],
-        [2*(x*y + z*w), 1-2*(x**2+z**2), 2*(y*z - x*w)],
-        [2*(x*z - y*w), 2*(y*z + x*w), 1-2*(x**2 + y**2)]
+        [1-2*(y*y+z*z),   2*(x*y - z*w),   2*(x*z + y*w)],
+        [2*(x*y+z*w),   1-2*(x*x+z*z),   2*(y*z - x*w)],
+        [2*(x*z-y*w),   2*(y*z+x*w),   1-2*(x*x+y*y)]
     ])
 
-# ------------------- Animation Function -------------------
-def update(frame):
+# ----------------------------
+# Visualization setup
+# ----------------------------
+fig = plt.figure()
+ax = fig.add_subplot(111, projection='3d')
+ax.set_xlim([-2,2])
+ax.set_ylim([-2,2])
+ax.set_zlim([-2,2])
+ax.set_box_aspect([1,1,1])
+
+# Initial cube
+R = quat_to_rotmat(q)
+cube = cube_definition @ R.T
+verts = [[cube[j] for j in face] for face in faces]
+poly = Poly3DCollection(verts, facecolors=face_colors, edgecolor="k", alpha=0.8)
+ax.add_collection3d(poly)
+
+# ----------------------------
+# Serial stream generator
+# ----------------------------
+def data_stream():
     global q
-    # Receive UDP data
-    sock.settimeout(0.01)
-    try:
-        data, _ = sock.recvfrom(1024)
-        values = list(map(float, data.decode().strip().split(',')))
-        if len(values) == 9:
-            ax_, ay_, az_, gx, gy, gz, mx, my, mz = values
-            # Convert gyro to rad/s if necessary
-            q = madgwick.updateMARG(q, gyr=[gx, gy, gz], acc=[ax_, ay_, az_], mag=[mx, my, mz])
-    except:
-        pass  # no data
+    for ax_, ay_, az_, gx_, gy_, gz_ in stream_serial():
+        gyr = np.deg2rad([gx_, gy_, gz_])
+        acc = np.array([ax_, ay_, az_], dtype=float)
 
+        # Normalize accelerometer vector
+        norm = np.linalg.norm(acc)
+        if norm < 1e-6:
+            print("⚠️ Skipped zero accelerometer sample")
+            continue
+        acc /= norm  # make it a unit vector
+
+        # Madgwick update
+        try:
+            q_new = madgwick.updateIMU(q, gyr=gyr, acc=acc)
+            if np.any(np.isnan(q_new)):
+                print("⚠️ NaN detected in quaternion, skipping sample")
+                continue
+            q = q_new
+            yield q
+        except FloatingPointError:
+            print("⚠️ Madgwick update failed, skipping sample")
+            continue
+
+
+# ----------------------------
+# Animation update
+# ----------------------------
+def update(q):
     R = quat_to_rotmat(q)
-    rotated = vertices @ R.T  # rotate cube
+    cube = cube_definition @ R.T
+    verts = [[cube[j] for j in face] for face in faces]
+    poly.set_verts(verts)
+    poly.set_facecolor(face_colors)
+    return poly,
 
-    for i, (start, end) in enumerate(edges):
-        lines[i].set_data([rotated[start,0], rotated[end,0]], [rotated[start,1], rotated[end,1]])
-        lines[i].set_3d_properties([rotated[start,2], rotated[end,2]])
-    return lines
+ani = animation.FuncAnimation(
+    fig, update, frames=data_stream,
+    interval=1000/fs, blit=False, cache_frame_data=False
+)
 
-ani = animation.FuncAnimation(fig, update, frames=200, interval=10, blit=False)
+print("Starting visualization... Press Ctrl+C to exit.")
 plt.show()

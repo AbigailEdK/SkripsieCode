@@ -138,7 +138,7 @@ void IMUStart(uint8_t sensor_addr, uint8_t int_pin){
   GyroStart(sensor_addr);
   MasterConfig(sensor_addr);
   ControlStart(sensor_addr);
-  InterruptStart(sensor_addr, int_pin);
+  // InterruptStart(sensor_addr, int_pin);
 }
 
 // Read sensor data from registers
@@ -353,6 +353,60 @@ void pollSensor(uint8_t sensor_addr) {
   Serial.print(" Z: "); Serial.println(gz);
 
   delay(50);
+}
+
+// Transmit IMU values in CSV format
+void IMUTransmit(uint8_t sensor_addr) {
+    uint8_t raw[6];
+
+    // ----- Read accelerometer -----
+    Wire.beginTransmission(sensor_addr);
+    Wire.write(OUTX_L_XL);  // start at accel X low
+    Wire.endTransmission(false);
+    Wire.requestFrom(sensor_addr, (uint8_t)6);
+
+    for (int i = 0; i < 6; i++) raw[i] = Wire.read();
+    int16_t ax_raw = (int16_t)(raw[1] << 8 | raw[0]);
+    int16_t ay_raw = (int16_t)(raw[3] << 8 | raw[2]);
+    int16_t az_raw = (int16_t)(raw[5] << 8 | raw[4]);
+
+    float ax = ax_raw * scale_XL;
+    float ay = ay_raw * scale_XL; 
+    float az = az_raw * scale_XL; 
+
+    // ----- Read gyroscope -----
+    Wire.beginTransmission(sensor_addr);
+    Wire.write(OUTX_L_G);  // start at gyro X low
+    Wire.endTransmission(false);
+    Wire.requestFrom(sensor_addr, (uint8_t)6);
+
+    for (int i = 0; i < 6; i++) raw[i] = Wire.read();
+    int16_t gx_raw = (int16_t)(raw[1] << 8 | raw[0]);
+    int16_t gy_raw = (int16_t)(raw[3] << 8 | raw[2]);
+    int16_t gz_raw = (int16_t)(raw[5] << 8 | raw[4]);
+
+    float gx = gx_raw * scale_G; 
+    float gy = gy_raw * scale_G; 
+    float gz = gz_raw * scale_G; 
+
+    // ----- Send CSV data over Serial (Python-friendly) -----
+    // Terminal
+    Serial.print(ax); Serial.print(",");
+    Serial.print(ay); Serial.print(",");
+    Serial.print(az); Serial.print(",");
+    Serial.print(gx); Serial.print(",");
+    Serial.print(gy); Serial.print(",");
+    Serial.println(gz);  // newline signals end of row
+
+    // // Bluetooth
+    // BTSerial.print(ax); BTSerial.print(",");
+    // BTSerial.print(ay); BTSerial.print(",");
+    // BTSerial.print(az); BTSerial.print(",");
+    // BTSerial.print(gx); BTSerial.print(",");
+    // BTSerial.print(gy); BTSerial.print(",");
+    // BTSerial.println(gz);  // newline signals end of row
+
+    delay(50);
 }
 // =====================================================================================================
 
