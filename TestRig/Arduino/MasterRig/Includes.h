@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <Arduino.h>
 
+
 // PINS ------------------------------------------------
 #define I2C_SDA 5
 #define I2C_SCL 6
@@ -85,6 +86,7 @@ enum Commands { CMD_START, CMD_STOP, CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_SDATA, CM
 extern volatile bool  pollSens;
 extern float scale_XL;
 extern float scale_G;
+extern BluetoothSerial BTSerial;  // tells the compiler this exists in another file
 
 
 // FUNCTION DEFINITIONS --------------------------------
