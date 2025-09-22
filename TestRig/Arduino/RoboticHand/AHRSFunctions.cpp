@@ -205,7 +205,7 @@ void AHRSPoll(uint8_t sensor_addr) {
   BTSerial.print(gz); BTSerial.print(",");
   BTSerial.print(mx); BTSerial.print(",");
   BTSerial.print(my); BTSerial.print(",");
-  BTSerial.println(mz);
+  BTSerial.print(mz);
 
   delay(50);
 }

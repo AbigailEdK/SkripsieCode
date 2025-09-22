@@ -47,6 +47,7 @@ void MUXreadSensors(){
   selectMuxChannel(P1); // Select P1 channel to communicate with
   delay(10);            // Delay for switching to happen 
   AHRSPoll(AHRS_ADR);   // Poll palm sensor
+  BTSerial.print(",");
   MUXreadIMUparser();   // Poll all IMUs
 }
 
@@ -55,25 +56,30 @@ void MUXreadIMUparser(){
   selectMuxChannel(F1);
   delay(10);
   IMUTransmit(LSM_ADR);
+  BTSerial.print(",");
 
   // Read F2
   selectMuxChannel(F2);
   delay(10);
   IMUTransmit(LSM_ADR);
+  BTSerial.print(",");
 
   // Read F3
   selectMuxChannel(F3);
   delay(10);
   IMUTransmit(LSM_ADR);
+  BTSerial.print(",");
 
   // Read F4
   selectMuxChannel(F4);
   delay(10);
   IMUTransmit(LSM_ADR);
+  BTSerial.print(",");
 
   // Read F5
   selectMuxChannel(F5);
   delay(10);
   IMUTransmit(LSM_ADR);
+  BTSerial.print("*");
 }
 

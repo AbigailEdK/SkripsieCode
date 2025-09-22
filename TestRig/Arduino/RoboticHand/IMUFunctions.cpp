@@ -225,7 +225,7 @@ void IMUTransmit(uint8_t sensor_addr) {
     BTSerial.print(az); BTSerial.print(",");
     BTSerial.print(gx); BTSerial.print(",");
     BTSerial.print(gy); BTSerial.print(",");
-    BTSerial.println(gz);  // newline signals end of row
+    BTSerial.print(gz);  // newline signals end of row
 
     delay(50);
 }
