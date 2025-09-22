@@ -32,18 +32,18 @@
 # ------ Import libraries ------ 
 import numpy as np
 import serial
-import dataProc as dp
+import dataProc as dP
 from hand import Hand
-from dataVis import animate_hand
+import dataVis as dV
 
 # ----- Initialise parameters -----
 port = 'COM10'          # Serial port for communication with robotic hand
-baudrate = 115200       # Baud rate for serial communication
-timeout = 1             # Read timeout in seconds
-sample_rate = 100       # Sample rate in Hz
+baudrate = 115200        # Baud rate for serial communication
+timeout = 1              # Read timeout in seconds
+sample_rate = 100        # Sample rate in Hz
 hand = Hand(sample_rate) # Create Hand object to manage hand state and processing
 
-ser = serial.Serial(port, baudrate, timeout)
+ser = serial.Serial(port, baudrate, timeout) # Open serial port
 
 # ----- Calibration routines -----
 splaySamples = [] # To hold splayed position values for each finger
@@ -66,9 +66,9 @@ input("Press Enter to start streaming data. Press Ctrl+C to stop.")
 
 try:
     while True:
-        packet = dp.receiveData(ser) # Receive data packet from serial
+        packet = dP.receiveData(ser) # Receive data packet from serial
         hand.updateHand(packet) # Update hand state with new data packet
-        animate_hand(hand.getQuats())
+        dV.animate_hand(hand.getQuats())
 
 except KeyboardInterrupt:
     print("Stopping data stream.")
