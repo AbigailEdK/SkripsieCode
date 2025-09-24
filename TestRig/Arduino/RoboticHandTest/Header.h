@@ -4,6 +4,18 @@
 // INCLUDES --------------------------------------------
 #include <Wire.h>
 #include <Arduino.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+// BLE service and characteristic UUIDs
+#define SERVICE_UUID        "12345678-1234-1234-1234-123456789abc"
+#define CHARACTERISTIC_UUID "abcd1234-5678-90ab-cdef-1234567890ab"
+
+extern BLEServer* pServer;
+extern BLECharacteristic* pCharacteristic;
+extern bool deviceConnected;
 
 // EXTERNAL VARIABLES ----------------------------------
 extern float imuData[6]; 
@@ -26,6 +38,7 @@ void CommandChecker();
 int16_t read16(uint8_t sensor_addr, uint8_t reg);
 void I2C_init(uint8_t I2C_data, uint8_t I2C_clock);
 void I2C_AddressFinder();
+void BluetoothSerialStart();
 
 // // Mux Functions ---------------------------------------
 // void muxStartup();

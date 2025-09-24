@@ -3,13 +3,30 @@
 #include "IMUAddresses.h"
 #include "MuxAddresses.h"
 // #include "AHRSAddresses.h"
+#include <BluetoothSerial.h>
+
 
 // VARIABLES -------------------------------------------
 volatile bool Output = false;
 volatile bool pollSens = false;
-
+BLEServer* pServer = nullptr;
+BLECharacteristic* pCharacteristic = nullptr;
+bool deviceConnected = false;
 // FUNCTIONS -------------------------------------------
 
+
+// Server callbacks
+class MyServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer* pServer) {
+    deviceConnected = true;
+    Serial.println("BLE client connected!");
+  }
+
+  void onDisconnect(BLEServer* pServer) {
+    deviceConnected = false;
+    Serial.println("BLE client disconnected!");
+  }
+};
 // Startup message of commands
 void startScreen(){
   Serial.print("===================================================================== \n");
@@ -101,10 +118,35 @@ int16_t read16(uint8_t sensor_addr, uint8_t reg){
 
 // Initialise I2C protocol
 void I2C_init(uint8_t I2C_data, uint8_t I2C_clock){
-  Serial.begin(115200);
   Wire.begin(I2C_data, I2C_clock);
   Wire.setClock(100000);  
   delay(50);
+}
+
+void BluetoothSerialStart(){
+  // Initialize BLE
+  BLEDevice::init("ESP32S3_BLE"); // BLE device name
+  pServer = BLEDevice::createServer();
+  pServer->setCallbacks(new MyServerCallbacks());
+
+  // Create BLE service
+  BLEService* pService = pServer->createService(SERVICE_UUID);
+
+  // Create BLE characteristic
+  pCharacteristic = pService->createCharacteristic(
+                      CHARACTERISTIC_UUID,
+                      BLECharacteristic::PROPERTY_NOTIFY
+                    );
+
+  // Add descriptor to allow notifications
+  pCharacteristic->addDescriptor(new BLE2902());
+
+  // Start the service
+  pService->start();
+
+  // Start advertising
+  pServer->getAdvertising()->start();
+  Serial.println("Waiting for BLE client to connect...");
 }
 
 void I2C_AddressFinder() {

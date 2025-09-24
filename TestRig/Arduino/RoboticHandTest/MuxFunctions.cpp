@@ -3,6 +3,8 @@
 #include "IMUAddresses.h"
 #include "MuxAddresses.h"
 // #include "AHRSAddresses.h"
+#include "BluetoothSerial.h"
+
 
 // Sensor initialiser through mux
 // void muxStartup(){

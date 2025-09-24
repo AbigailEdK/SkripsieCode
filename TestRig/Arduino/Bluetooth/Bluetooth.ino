@@ -56,12 +56,11 @@ void setup() {
 
 void loop() {
   if (deviceConnected) {
-    // Send a message every 1 second
+    delay(10000); // small delay to ensure client is ready
     pCharacteristic->setValue("Hello from ESP32-S3!");
     pCharacteristic->notify();
-    Serial.println("Sent: Hello from ESP32-S3!");
     delay(1000);
-  } else {
+    } else {
       Serial.println("Advertising...");
       delay(10000);
 

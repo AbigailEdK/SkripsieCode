@@ -1,6 +1,7 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "BluetoothSerial.h"
 
 // VARIABLES -------------------------------------------
 float imuData[6];  
@@ -227,6 +228,15 @@ void transmitData(uint8_t sensor_addr) {
     Serial.print(gx); Serial.print(",");
     Serial.print(gy); Serial.print(",");
     Serial.println(gz);  // newline signals end of row
+    
+    // ----- BLUETOOTH -----
+    // Format as CSV string
+    char msg[64];
+    snprintf(msg, sizeof(msg), "%f,%f,%f,%f,%f,%f", ax, ay, az, gx, gy, gz);
+
+    // Send via BLE notification
+    pCharacteristic->setValue(msg);
+    pCharacteristic->notify();
 
     delay(50);
 }
