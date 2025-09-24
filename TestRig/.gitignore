@@ -1,1 +1,6 @@
 .pio
+# macOS Finder junk
+Icon*
+
+# macOS hidden files
+.DS_Store
