@@ -1,7 +1,7 @@
 #include <Wire.h>
 
-#define SDA_PIN 8
-#define SCL_PIN 9
+#define SDA_PIN 7
+#define SCL_PIN 6
 
 void setup() {
   Wire.begin(SDA_PIN, SCL_PIN); //Start I2C using chosen pins

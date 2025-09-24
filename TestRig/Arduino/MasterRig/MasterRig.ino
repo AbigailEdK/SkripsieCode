@@ -7,8 +7,6 @@ void IRAM_ATTR int3_ISR(){ DRDY_int3 = true; }
 void IRAM_ATTR int4_ISR(){ DRDY_int4 = true; }
 void IRAM_ATTR int5_ISR(){ DRDY_int5 = true; }
 
-BluetoothSerial BTSerial;  // single global definition
-
 
 void setup() {
   I2C_init(I2C_SDA, I2C_SCL); // Initialise I2C protocol

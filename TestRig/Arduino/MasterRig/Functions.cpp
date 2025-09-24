@@ -159,8 +159,7 @@ void I2C_init(uint8_t I2C_data, uint8_t I2C_clock){
   Wire.begin(I2C_data, I2C_clock);
   Wire.setClock(100000);  
 
-  BTSerial.begin("ESP32-BT"); // Bluetooth device name
-  Serial.println("Bluetooth started");
+  
 }
 
 // Sensor initialiser through mux
@@ -403,12 +402,12 @@ void IMUTransmit(uint8_t sensor_addr) {
     // Serial.println(gz);  // newline signals end of row
 
     // Bluetooth
-    BTSerial.print(ax); BTSerial.print(",");
-    BTSerial.print(ay); BTSerial.print(",");
-    BTSerial.print(az); BTSerial.print(",");
-    BTSerial.print(gx); BTSerial.print(",");
-    BTSerial.print(gy); BTSerial.print(",");
-    BTSerial.println(gz);  // newline signals end of row
+    Serial.print(ax); Serial.print(",");
+    Serial.print(ay); Serial.print(",");
+    Serial.print(az); Serial.print(",");
+    Serial.print(gx); Serial.print(",");
+    Serial.print(gy); Serial.print(",");
+    Serial.println(gz);  // newline signals end of row
 
     delay(10);
 }
