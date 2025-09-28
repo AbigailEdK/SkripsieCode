@@ -12,6 +12,7 @@ volatile bool pollSens = false;
 BLEServer* pServer = nullptr;
 BLECharacteristic* pCharacteristic = nullptr;
 bool deviceConnected = false;
+
 // FUNCTIONS -------------------------------------------
 
 
@@ -27,6 +28,7 @@ class MyServerCallbacks : public BLEServerCallbacks {
     Serial.println("BLE client disconnected!");
   }
 };
+
 // Startup message of commands
 void startScreen(){
   Serial.print("===================================================================== \n");
