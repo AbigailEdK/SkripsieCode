@@ -24,12 +24,24 @@ enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP }
 extern volatile bool  pollSens;
 extern float scale_XL;
 extern float scale_G;
+extern float scale_ACCEL;
+extern float scale_GYRO;
 extern float gyroBiasX;
 extern float gyroBiasY;
 extern float gyroBiasZ;
 extern float accelBiasX;
 extern float accelBiasY;
 extern float accelBiasZ;
+extern float magBiasX;
+extern float magBiasY;
+extern float magBiasZ;
+extern float GBiasX;
+extern float GBiasY;
+extern float GBiasZ;
+extern float XLBiasX;
+extern float XLBiasY;
+extern float XLBiasZ;
+
 
 // Admin Functions -------------------------------------
 void startScreen();
@@ -40,10 +52,10 @@ void I2C_init(uint8_t I2C_data, uint8_t I2C_clock);
 void I2C_AddressFinder();
 void BluetoothSerialStart();
 
-// // Mux Functions ---------------------------------------
-// void muxStartup();
-// void selectMuxChannel(uint8_t channel);
-// void muxSearcher();
+// Mux Functions ---------------------------------------
+void muxStartup();
+void selectMuxChannel(uint8_t channel);
+void muxSearcher();
 
 // IMU Functions ---------------------------------------
 void IMUTransmit(uint8_t sensor_addr, uint8_t register_addr, uint8_t message, uint16_t wait_ms = 50);

@@ -1,6 +1,8 @@
 #include <Wire.h>
 
 #define MUX_ADDR 0x70  // TCA9548A default address
+#define SDA_pin 7
+#define SCL_pin 6
 
 void selectMuxChannel(uint8_t channel) {
   if (channel > 7) return;
@@ -27,7 +29,7 @@ void scanChannel(uint8_t channel) {
 
 void setup() {
   Serial.begin(115200);
-  Wire.begin();
+  Wire.begin(SDA_pin, SCL_pin);
 
   Serial.println("Starting MUX I2C Scanner...");
 }

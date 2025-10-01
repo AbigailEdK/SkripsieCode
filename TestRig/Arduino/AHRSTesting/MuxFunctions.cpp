@@ -17,11 +17,22 @@ void muxStartup(){
 
 // Select a channel on the mux (0–7)
 void selectMuxChannel(uint8_t channel) {
-  if (channel > 7) return;
-
+  if(channel > 7) return; // Only 0-7 are valid
   Wire.beginTransmission(MUX_ADDR);
-  Wire.write(1 << channel);  // each bit corresponds to a channel
-  Wire.endTransmission();
+  Wire.write(1 << channel);
+  uint8_t error = Wire.endTransmission();
+  delay(2); // small delay to let mux settle
+
+  if(error == 0){
+    Serial.print("Selected channel "); 
+    Serial.print(channel); 
+    Serial.print(" (bitmask 0x");
+    Serial.print(1 << channel, HEX);
+    Serial.println(")");
+  } else {
+    Serial.print("Failed to select channel "); 
+    Serial.println(channel);
+  }
 }
 
 // Sensor finder through mux 

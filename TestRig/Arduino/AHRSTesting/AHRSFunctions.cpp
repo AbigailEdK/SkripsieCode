@@ -1,8 +1,9 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
-#include "AHRSAddresses.h"
 #include "MuxAddresses.h"
+#include "AHRSAddresses.h"
+
 
 // VARIABLES -------------------------------------------
 float ahrsData[9];  
@@ -44,9 +45,12 @@ void AHRSMagStart(uint8_t sensor_addr){
 
 void AHRSControlStart(uint8_t sensor_addr){
   SensorTransmit(sensor_addr, REG_BANK_SEL, 0x00); // Select bank 0
-  SensorTransmit(sensor_addr, PWR_MGMT_1, 0x89); // Reset device registers
-  delay(50);
-  SensorTransmit(sensor_addr, USER_CTRL, 0x8C); // Enable DMP, reset SRAM.
+  SensorTransmit(sensor_addr, PWR_MGMT_1, 0x80); // Reset device registers
+  // SensorTransmit(sensor_addr, PWR_MGMT_1, 0x89); // Reset device registers
+  delay(100);
+  SensorTransmit(sensor_addr, PWR_MGMT_1, 0x01); // Clock auto select
+  // SensorTransmit(sensor_addr, USER_CTRL, 0x8C); // Enable DMP, reset SRAM.
+  SensorTransmit(sensor_addr, USER_CTRL, 0x00); // Enable DMP, reset SRAM.
   SensorTransmit(sensor_addr, PWR_MGMT_2, 0x00); // Enable all axes
   SensorTransmit(sensor_addr, INT_PIN_CFG, 0xFA); // Enable bypass mode
   SensorTransmit(sensor_addr, INT_ENABLE_1, 0x01); // Enable data ready interrupts
@@ -106,9 +110,14 @@ void AHRScalibrateAccel(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms
   }
 
   // Compute average bias
-  accelBiasX = (float)sumX / samples;
-  accelBiasY = (float)sumY / samples;
-  accelBiasZ = (float)sumZ / samples - (1.0f / scale_ACCEL); // remove 1g for Z
+  float avgX = (float)sumX / samples;
+  float avgY = (float)sumY / samples;
+  float avgZ = (float)sumZ / samples;
+
+  accelBiasX = avgX * scale_ACCEL;       // in g
+  accelBiasY = avgY * scale_ACCEL;       // in g
+  accelBiasZ = avgZ * scale_ACCEL - 1.0; // in g (remove 1g for Z)
+
 }
 
 
@@ -143,21 +152,28 @@ void AHRScalibrateMag(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms){
 
 void AHRSStart(){
   AHRSControlStart(AHRS_ADR);
+  Serial.println("Check 1");
   AHRSAccelStart(AHRS_ADR);
+  Serial.println("Check 2");
   AHRSGyroStart(AHRS_ADR);
-  AHRSMagStart(MAG_ADR);
+  Serial.println("Check 3");
+  // AHRSMagStart(MAG_ADR);
+  // Serial.print("Check 4");
   Serial.println("AHRS initialised.");
 
   AHRScalibrateAccel(AHRS_ADR);
+  Serial.println("Accelerometer initialised.");
   AHRScalibrateGyro(AHRS_ADR);
-  AHRScalibrateMag(MAG_ADR);
-  Serial.println("AHRS calibrated.");
+  Serial.println("Gyroscope initialised.");
+  // AHRScalibrateMag(MAG_ADR);
+  Serial.println("AHRS fully calibrated.");
 }
 
 void AHRSPoll(uint8_t sensor_addr) {
   // digitalWrite(LED_PIN, !digitalRead(LED_PIN));  // toggle LED
 
-  uint8_t raw[12]; // 6 bytes accel + 6 bytes gyro
+  uint8_t raw[18]; // 6 bytes accel + 6 bytes gyro
+  SensorTransmit(sensor_addr, REG_BANK_SEL, 0x00); // Select bank 0
 
   // ----- Read accel + gyro in one burst -----
   Wire.beginTransmission(sensor_addr);
@@ -183,22 +199,26 @@ void AHRSPoll(uint8_t sensor_addr) {
   float gy = gy_raw * scale_GYRO - gyroBiasY;
   float gz = gz_raw * scale_GYRO - gyroBiasZ;
 
-  // ----- Read magnetometer in one burst -----
-  Wire.beginTransmission(MAG_ADR);
-  Wire.write(HXL);  // start at HXL
-  Wire.endTransmission(false);
-  Wire.requestFrom(MAG_ADR, (uint8_t)6);
+  // // ----- Read magnetometer in one burst -----
+  // Wire.beginTransmission(MAG_ADR);
+  // Wire.write(HXL);  // start at HXL
+  // Wire.endTransmission(false);
+  // Wire.requestFrom(MAG_ADR, (uint8_t)6);
 
-  uint8_t mag_raw[6];
-  for (int i = 0; i < 6; i++) mag_raw[i] = Wire.read();
+  // uint8_t mag_raw[6];
+  // for (int i = 0; i < 6; i++) mag_raw[i] = Wire.read();
 
-  int16_t mx_raw = (int16_t)(mag_raw[1] << 8 | mag_raw[0]);
-  int16_t my_raw = (int16_t)(mag_raw[3] << 8 | mag_raw[2]);
-  int16_t mz_raw = (int16_t)(mag_raw[5] << 8 | mag_raw[4]);
+  // int16_t mx_raw = (int16_t)(mag_raw[1] << 8 | mag_raw[0]);
+  // int16_t my_raw = (int16_t)(mag_raw[3] << 8 | mag_raw[2]);
+  // int16_t mz_raw = (int16_t)(mag_raw[5] << 8 | mag_raw[4]);
 
-  float mx = mx_raw - magBiasX;
-  float my = my_raw - magBiasY;
-  float mz = mz_raw - magBiasZ;
+  // float mx = mx_raw - magBiasX;
+  // float my = my_raw - magBiasY;
+  // float mz = mz_raw - magBiasZ;
+
+  float mx = 0;
+  float my = 0;
+  float mz = 0;
 
   // ----- Print / transmit CSV -----
   Serial.print(ax); Serial.print(",");
@@ -209,12 +229,12 @@ void AHRSPoll(uint8_t sensor_addr) {
   Serial.print(gz); Serial.print(",");
   Serial.print(mx); Serial.print(",");
   Serial.print(my); Serial.print(",");
-  Serial.print(mz);
+  Serial.println(mz);
 
-  // ----- BLUETOOTH -----
+  // // ----- BLUETOOTH -----
   // Format as CSV string
   char msg[64];
-  snprintf(msg, sizeof(msg), "%f,%f,%f,%f,%f,%f,%f,%f,%f", ax, ay, az, gx, gy, gz, mx, my, mz);
+  snprintf(msg, sizeof(msg), "%f,%f,%f,%f,%f,%f", ax, ay, az, gx, gy, gz);
 
   // Send via BLE notification
   pCharacteristic->setValue(msg);
@@ -223,6 +243,5 @@ void AHRSPoll(uint8_t sensor_addr) {
   delay(50);
 
 }
-
 
 

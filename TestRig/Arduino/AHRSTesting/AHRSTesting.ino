@@ -16,8 +16,8 @@ void setup() {
   // IMUStart(LSM_ADR); // Initialise sensor 1
   // Serial.println("IMU set up.");
 
-  selectMuxChannel(P1);
-  delay(10); 
+  selectMuxChannel(2);
+  delay(100); 
   AHRSStart();
   
   startScreen();
@@ -30,6 +30,8 @@ void loop() {
 
   if (deviceConnected) {
     // FUNCTIONS TO CALL
+    selectMuxChannel(2);
+    delay(100); 
     AHRSPoll(AHRS_ADR);
     } else {
       Serial.println("Advertising...");

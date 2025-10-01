@@ -1,10 +1,9 @@
 #include "Header.h"
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
+#include "BluetoothSerial.h"
+#include "AHRSAddresses.h"
 #include "MuxAddresses.h"
-// #include "AHRSAddresses.h"
-#include <BluetoothSerial.h>
-
 
 // VARIABLES -------------------------------------------
 volatile bool Output = false;
