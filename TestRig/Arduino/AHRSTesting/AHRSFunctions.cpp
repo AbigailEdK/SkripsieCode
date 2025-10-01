@@ -46,10 +46,8 @@ void AHRSMagStart(uint8_t sensor_addr){
 void AHRSControlStart(uint8_t sensor_addr){
   SensorTransmit(sensor_addr, REG_BANK_SEL, 0x00); // Select bank 0
   SensorTransmit(sensor_addr, PWR_MGMT_1, 0x80); // Reset device registers
-  // SensorTransmit(sensor_addr, PWR_MGMT_1, 0x89); // Reset device registers
   delay(100);
   SensorTransmit(sensor_addr, PWR_MGMT_1, 0x01); // Clock auto select
-  // SensorTransmit(sensor_addr, USER_CTRL, 0x8C); // Enable DMP, reset SRAM.
   SensorTransmit(sensor_addr, USER_CTRL, 0x00); // Enable DMP, reset SRAM.
   SensorTransmit(sensor_addr, PWR_MGMT_2, 0x00); // Enable all axes
   SensorTransmit(sensor_addr, INT_PIN_CFG, 0xFA); // Enable bypass mode

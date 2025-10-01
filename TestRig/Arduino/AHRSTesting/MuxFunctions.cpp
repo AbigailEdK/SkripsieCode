@@ -11,7 +11,9 @@ void muxStartup(){
     delay(10);            // Delay for switching to happen 
     
     if (ch == P1){ AHRSStart();} // Start up AHRS
-    else { IMUStart(LSM_ADR);}   // Start up IMUs 
+    else if (ch == 5 | ch == 6){}
+    else { IMUStart(LSM_ADR); }   // Start up IMUs 
+    Serial.print("Started channel "); Serial.println(ch);
   }
 }
 
@@ -22,17 +24,6 @@ void selectMuxChannel(uint8_t channel) {
   Wire.write(1 << channel);
   uint8_t error = Wire.endTransmission();
   delay(2); // small delay to let mux settle
-
-  if(error == 0){
-    Serial.print("Selected channel "); 
-    Serial.print(channel); 
-    Serial.print(" (bitmask 0x");
-    Serial.print(1 << channel, HEX);
-    Serial.println(")");
-  } else {
-    Serial.print("Failed to select channel "); 
-    Serial.println(channel);
-  }
 }
 
 // Sensor finder through mux 

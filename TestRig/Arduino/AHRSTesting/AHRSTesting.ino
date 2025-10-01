@@ -3,6 +3,7 @@
 #include "IMUAddresses.h"
 #include "MuxAddresses.h"
 #include "AHRSAddresses.h"
+#define SENSOR 1
 
 void setup() {
   Serial.begin(115200);
@@ -16,9 +17,11 @@ void setup() {
   // IMUStart(LSM_ADR); // Initialise sensor 1
   // Serial.println("IMU set up.");
 
-  selectMuxChannel(2);
+  // Select sensor to poll
+  selectMuxChannel(F5);
   delay(100); 
-  AHRSStart();
+  // AHRSStart();
+  IMUStart(LSM_ADR);
   
   startScreen();
 }
@@ -30,9 +33,10 @@ void loop() {
 
   if (deviceConnected) {
     // FUNCTIONS TO CALL
-    selectMuxChannel(2);
+    selectMuxChannel(F5);
     delay(100); 
-    AHRSPoll(AHRS_ADR);
+    // AHRSPoll(AHRS_ADR);
+    transmitData(LSM_ADR);
     } else {
       Serial.println("Advertising...");
       delay(100);
