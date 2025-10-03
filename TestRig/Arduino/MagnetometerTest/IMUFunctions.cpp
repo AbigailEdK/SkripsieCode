@@ -192,15 +192,6 @@ void transmitData(uint8_t sensor_addr, uint8_t sensor_num) {
     // Serial.print(dataBuffer[12 + IMUCounter*6]); Serial.print(",");
     // Serial.print(dataBuffer[13 + IMUCounter*6]); Serial.print(",");
     // Serial.println(dataBuffer[14 + IMUCounter*6]);  // newline signals end of row
-    
-    // // ----- BLUETOOTH -----
-    // // Format as CSV string
-    // char msg[64];
-    // snprintf(msg, sizeof(msg), "%f,%f,%f,%f,%f,%f", ax, ay, az, gx, gy, gz);
-
-    // // Send via BLE notification
-    // pCharacteristic->setValue(msg);
-    // pCharacteristic->notify();
 
     if (IMUCounter == 4){
       IMUCounter = 0;
