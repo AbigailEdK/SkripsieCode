@@ -7,20 +7,15 @@ CHARACTERISTIC_UUID = "abcd1234-5678-90ab-cdef-1234567890ab"
 def handle_notification(sender, data: bytes):
     """
     Called whenever the BLE characteristic sends a notification.
-    Expects a chunk of floats as a comma-separated string.
+    Prints all floats in one continuous line.
     """
     try:
         s = data.decode('utf-8').strip()
         floats = [float(x) for x in s.split(',') if x]
 
-        # Process the floats immediately or append to a global buffer
-        # print(f"Received chunk ({len(floats)} floats): {floats}")
-
-        print(floats)
-
-        # Example: append to a global list if you want to store everything
-        # global all_floats
-        # all_floats.extend(floats)
+        # Convert each float to string and join without brackets
+        line = ' '.join(f"{f}" for f in floats)
+        print(line, end=' ')  # space between chunks, no newline
 
     except Exception as e:
         print("Error decoding notification:", e)
