@@ -11,17 +11,24 @@
 
 // BLE service and characteristic UUIDs
 #define SERVICE_UUID        "12345678-1234-1234-1234-123456789abc"
-#define CHARACTERISTIC_UUID "abcd1234-5678-90ab-cdef-1234567890ab"
+#define NOTIFY_CHAR_UUID "abcd1234-5678-90ab-cdef-1234567890ab"
+#define WRITE_CHAR_UUID  "abcd5678-1234-90ab-cdef-1234567890ab"
 
 extern BLEServer* pServer;
 extern BLECharacteristic* pCharacteristic;
 extern bool deviceConnected;
 
+extern String receivedCommand;
+extern bool commandReady;
+
 // EXTERNAL VARIABLES ----------------------------------
 extern volatile bool  Output;
-enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP };
+enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP, CMD_CALIB1, CMD_CALIB2 };
 extern volatile bool  pollSens;
 extern float dataBuffer[39];
+
+extern volatile bool CALIB1;
+extern volatile bool CALIB2;
 
 // IMU VARIABLES
 extern float imuData[6];  
@@ -52,7 +59,7 @@ extern float magBiasZ;
 // Admin Functions -------------------------------------
 void startScreen();
 Commands parseCommand(const String &cmd);
-void CommandChecker();
+void CommandChecker(const String &cmd);
 int16_t read16(uint8_t sensor_addr, uint8_t reg);
 void I2C_init(uint8_t I2C_data, uint8_t I2C_clock);
 void I2C_AddressFinder();

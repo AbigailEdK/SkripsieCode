@@ -8,6 +8,27 @@ class Hand:
     FINGER_TO_NAME = {"F1":"thumb", "F2":"index", "F3":"middle", "F4":"ring", "F5":"pinky"}
 
     def __init__(self, sample_rate):
+        # Right-hand joint mapping
+        self.right_hand_joints = {
+            39: "right_wrist_rotation",
+            40: "right_wrist_flexion",
+            41: "right_index_proximal",
+            42: "right_index_inter",
+            43: "right_index_distal",
+            44: "right_middle_proximal",
+            45: "right_middle_inter",
+            46: "right_middle_distal",
+            47: "right_ring_proximal",
+            48: "right_ring_inter",
+            49: "right_ring_distal",
+            50: "right_pinky_proximal",
+            51: "right_pinky_inter",
+            52: "right_pinky_distal",
+            53: "right_thumb_rotation",
+            54: "right_thumb_proximal",
+            55: "right_thumb_distal",
+        }
+
         self.euler = [None]*6 # Euler angles (roll, pitch, yaw) for palm + 5 fingers
         
         self.madgwickFingers = [None]*5
@@ -179,7 +200,13 @@ class Hand:
             "F5": self.fingerQuats[4],
         } 
         }
-    
+
+    def frame_to_joint_angles(self, frame):
+        """
+        Converts 39-value frame into dictionary {joint_index: angle}.
+        Assumes frame layout matches your joint order.
+        """
+        return {joint: frame[i] for i, joint in enumerate(self.right_hand_joints.keys())}
     
 
 

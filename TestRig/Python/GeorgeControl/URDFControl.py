@@ -2,6 +2,7 @@ import pybullet as p
 import pybullet_data
 import time
 import os
+import math
 
 # --- Setup ---
 p.connect(p.GUI)
@@ -66,7 +67,27 @@ set_hand_joint_angles(test_angles)
 # Run simulation
 # Replace your simulation loop with this:
 while True:
+    # 1. Get new angles each iteration
+    # (replace this with your actual data source)
+    updated_angles = {
+        39: 0.0,
+        40: 0.2,
+        41: 0.5, 42: 0.4, 43: 0.3,
+        44: 0.5, 45: 0.4, 46: 0.3,
+        47: 0.5, 48: 0.4, 49: 0.3,
+        50: 0.5, 51: 0.4, 52: 0.3,
+        53: 0.3, 54: 0.4, 55: 0.2,
+    }
+
+    # Example: animate the wrist flexion over time
+    t = time.time()
+    updated_angles[40] = 0.5 * math.sin(t)  # oscillate between -0.5 and +0.5
+
+    # 2. Apply them
+    set_hand_joint_angles(updated_angles)
+
+    # 3. Step physics
     p.stepSimulation()
-    time.sleep(1/240)  # 240 Hz physics
+    time.sleep(1/240)
 
 p.disconnect()

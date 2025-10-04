@@ -30,52 +30,98 @@
 # -----------------------------------------------------------------------------------------------------------------------------------------
 
 # ------ Import libraries ------ 
-import numpy as np
-import serial
-import dataProc as dP
-from hand import Hand
-import dataVis as dV
 
-# ----- Initialise parameters -----
-port = 'COM10'          # Serial port for communication with robotic hand
-baudrate = 115200        # Baud rate for serial communication
-timeout = 1              # Read timeout in seconds
-sample_rate = 100        # Sample rate in Hz
-hand = Hand(sample_rate) # Create Hand object to manage hand state and processing
+from handPipeline import run_calibration
+import asyncio
+import time
+import pybullet as p
+import pybullet_data
+import os
+from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
+import hand  # your hand module
 
-ser = serial.Serial(port, baudrate, timeout) # Open serial port
+# -------------------------
+# PyBullet setup
+# -------------------------
+p.connect(p.GUI)
+p.setAdditionalSearchPath(pybullet_data.getDataPath())
 
-# ----- Calibration routines -----
-splaySamples = [] # To hold splayed position values for each finger
-fistSamples = []  # To hold closed fist position values for each finger
+urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
+urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
+robot = p.loadURDF(urdf_path, useFixedBase=True)
 
-print("Calibrating splay position. Please place palm on flat surface and hold still.")
-input("Press Enter to continue.")
-splaySamples = np.array([dp.receiveData(ser) for _ in range(100)])
-print("Splay position recorded.")
+# -------------------------
+# Helper to send angles
+# -------------------------
+def set_hand_joint_angles(angles_dict):
+    for joint_index, angle in angles_dict.items():
+        p.setJointMotorControl2(
+            bodyUniqueId=robot,
+            jointIndex=joint_index,
+            controlMode=p.POSITION_CONTROL,
+            targetPosition=angle,
+            force=5.0
+        )
 
-print("Calibrating fist position. Please make a fist and hold still.")
-input("Press Enter to continue.")
-fistSamples = np.array([dp.receiveData(ser) for _ in range(100)])
-print("Fist position recorded.")
+# -------------------------
+# Async calibration
+# -------------------------
+# async def run_calibration(hand_obj):
+#     print("Calibrating splay position. Place palm flat and hold still.")
+#     await asyncio.to_thread(input, "Press Enter to start...")
+#     await send_command("CALIBRATE")
 
-hand.calibrate(splaySamples, fistSamples) # Calibrate hand with splay and fist data
+#     splay_samples = []
+#     for _ in range(100):
+#         frame = await get_full_hand_frame_async()
+#         splay_samples.append(frame)
 
-# ----- Main loop to continuously receive and process data -----
-input("Press Enter to start streaming data. Press Ctrl+C to stop.")
+#     print("Calibrating fist position. Make a fist and hold still.")
+#     await asyncio.to_thread(input, "Press Enter to start...")
+#     await send_command("CALIBRATE")
 
-try:
-    while True:
-        packet = dP.receiveData(ser) # Receive data packet from serial
-        hand.updateHand(packet) # Update hand state with new data packet
-        dV.animate_hand(hand.getQuats())
+#     fist_samples = []
+#     for _ in range(100):
+#         frame = await get_full_hand_frame_async()
+#         fist_samples.append(frame)
 
-except KeyboardInterrupt:
-    print("Stopping data stream.")
+#     # You can store or process these samples in hand_obj as needed
+#     return hand_obj
 
-finally:
-    ser.close()
-    print("Serial port closed.")
+# -------------------------
+# Main async loop
+# -------------------------
+async def main():
+    # 1. Connect BLE
+    if not await connect_ble():
+        return
 
+    # 2. Create hand object
+    hand = hand.Hand(200)
 
+    # 3. Run calibration
+    hand = await run_calibration(hand)
 
+    print("Starting live hand simulation. Press Ctrl+C to stop.")
+
+    try:
+        while True:
+            frame = await get_full_hand_frame_async()
+            if frame is not None:
+                joint_angles = hand_obj.frame_to_joint_angles(frame)
+                set_hand_joint_angles(joint_angles)
+
+            p.stepSimulation()
+            await asyncio.sleep(1/240)  # Non-blocking sleep for event loop
+
+    except KeyboardInterrupt:
+        print("Stopping simulation.")
+    finally:
+        await disconnect_ble()
+        p.disconnect()
+
+# -------------------------
+# Entry point
+# -------------------------
+if __name__ == "__main__":
+    asyncio.run(main())  # Single event loop for everything

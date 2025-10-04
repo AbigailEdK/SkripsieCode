@@ -21,25 +21,32 @@ void setup() {
   // delay(100); 
   // // AHRSStart();
   // IMUStart(LSM_ADR);
-
-  muxStartup();
   
   startScreen();
 }
 
 void loop() {
-  if (Serial.available() > 0) { // Check to see if instructions were sent
-    CommandChecker();
-  }
-
   if (deviceConnected) {
     // FUNCTIONS TO CALL
     // selectMuxChannel(F5);
     // delay(100); 
     // // AHRSPoll(AHRS_ADR);
     // transmitData(LSM_ADR);
+    
+    if (commandReady) {
+        CommandChecker(receivedCommand); // handle command
+        commandReady = false;            // reset flag
+    }
 
-    MUXreadSensors();
+    if (Serial.available() > 0) {
+        String cmd = Serial.readStringUntil('\n');
+        cmd.trim();
+        CommandChecker(cmd);
+    }
+
+    if (CALIB2 || pollSens) {
+      MUXreadSensors();
+    }
 
     } else {
       Serial.println("Advertising...");

@@ -7,10 +7,16 @@
 // VARIABLES -------------------------------------------
 volatile bool Output = false;
 volatile bool pollSens = false;
+volatile bool CALIB1 = false;
+volatile bool CALIB2 = false;
 
 BLEServer* pServer = nullptr;
 BLECharacteristic* pCharacteristic = nullptr;
+BLECharacteristic* pWriteCharacteristic = nullptr; // add global pointer
 bool deviceConnected = false;
+
+String receivedCommand = "";
+bool commandReady = false;
 
 float dataBuffer[39] = {0};
 
@@ -26,6 +32,21 @@ class MyServerCallbacks : public BLEServerCallbacks {
     deviceConnected = false;
     Serial.println("BLE client disconnected!");
   }
+};
+
+class CommandCallbacks : public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic* pChar) override {
+        String cmd = pChar->getValue();
+        cmd.trim(); // remove stray spaces / newlines
+        if (cmd.length() > 0) {
+            Serial.print("Received BLE command: ");
+            Serial.println(cmd);
+
+            // Store command in global variable
+            receivedCommand = cmd;
+            commandReady = true;
+        }
+    }
 };
 
 // Startup message of commands
@@ -47,38 +68,54 @@ Commands parseCommand(const String &cmd) {
   if (cmd == "LOCK") return CMD_LOCK;
   if (cmd == "POLL") return CMD_POLL;
   if (cmd == "HELP") return CMD_HELP;
+  if (cmd == "CALIB1") return CMD_CALIB1;
+  if (cmd == "CALIB2") return CMD_CALIB2;
   return CMD_UNKNOWN;
 }
 
-void CommandChecker() {
-  if (Serial.available() == 0) return;
-  String cmd = Serial.readStringUntil('\n');
-  cmd.trim();
-
-  switch(parseCommand(cmd)) {
-    case CMD_ADDR:
-      I2C_AddressFinder();
-      break;
-    case CMD_FREE:
-      Output = true;
-      Serial.print("Terminal opened. \n");
-      delay(1000);
-      break;
-    case CMD_LOCK:
-      Output = false;
-      Serial.print("Terminal locked. \n");
-      break;
-    case CMD_POLL:
-      if (pollSens){ pollSens = false; Serial.print("Polling locked. \n");}
-      else { pollSens = true; Serial.print("Polling opened. \n");}
-      break;
-    case CMD_HELP:
-      startScreen();
-      break;
-    default:
-      Serial.print("Unknown command: "); Serial.println(cmd);
-      break;
-  }
+void CommandChecker(const String &cmd) {
+    switch(parseCommand(cmd)) {
+        case CMD_ADDR:
+            I2C_AddressFinder();
+            break;
+        // case CMD_FREE:
+        //     Output = true;
+        //     Serial.print("Terminal opened. \n");
+        //     delay(1000);
+        //     break;
+        // case CMD_LOCK:
+        //     Output = false;
+        //     Serial.print("Terminal locked. \n");
+        //     break;
+        case CMD_POLL:
+            pollSens = !pollSens;
+            // Serial.print(pollSens ? "Polling opened.\n" : "Polling locked.\n");
+            break;
+        case CMD_HELP:
+            startScreen();
+            break;
+        
+        case CMD_CALIB1:
+            if (CALIB1 == true) {
+              CALIB1 = false;
+            } else {
+              muxStartup();
+              CALIB1 = true;
+            }
+            break;
+        
+        case CMD_CALIB2:
+            if (CALIB2 == true) {
+              CALIB2 = false;
+            } else {
+              CALIB2 = true;
+            }
+            break;
+        
+        default:
+            Serial.print("Unknown command: "); Serial.println(cmd);
+            break;
+    }
 }
 
 // Transmission to sensor / mux
@@ -141,31 +178,63 @@ void I2C_AddressFinder() {
   if(nDevices == 0) Serial.println("No I2C devices found");
 }
 
+// void BluetoothSerialStart(){
+//   // Initialize BLE
+//   BLEDevice::init("ESP32S3_BLE"); // BLE device name
+//   pServer = BLEDevice::createServer();
+//   pServer->setCallbacks(new MyServerCallbacks());
+
+//   // Create BLE service
+//   BLEService* pService = pServer->createService(SERVICE_UUID);
+
+//   // Create BLE characteristic
+//   pCharacteristic = pService->createCharacteristic(
+//                       CHARACTERISTIC_UUID,
+//                       BLECharacteristic::PROPERTY_NOTIFY
+//                     );
+
+//   // Add descriptor to allow notifications
+//   pCharacteristic->addDescriptor(new BLE2902());
+
+//   // Start the service
+//   pService->start();
+
+//   // Start advertising
+//   pServer->getAdvertising()->start();
+//   Serial.println("Waiting for BLE client to connect...");
+// }
+
 void BluetoothSerialStart(){
-  // Initialize BLE
-  BLEDevice::init("ESP32S3_BLE"); // BLE device name
-  pServer = BLEDevice::createServer();
-  pServer->setCallbacks(new MyServerCallbacks());
+    // Initialize BLE
+    BLEDevice::init("ESP32S3_BLE"); // BLE device name
+    pServer = BLEDevice::createServer();
+    pServer->setCallbacks(new MyServerCallbacks());
 
-  // Create BLE service
-  BLEService* pService = pServer->createService(SERVICE_UUID);
+    // Create BLE service
+    BLEService* pService = pServer->createService(SERVICE_UUID);
 
-  // Create BLE characteristic
-  pCharacteristic = pService->createCharacteristic(
-                      CHARACTERISTIC_UUID,
-                      BLECharacteristic::PROPERTY_NOTIFY
-                    );
+    // --- Notify characteristic ---
+    pCharacteristic = pService->createCharacteristic(
+                        NOTIFY_CHAR_UUID,
+                        BLECharacteristic::PROPERTY_NOTIFY
+                      );
+    pCharacteristic->addDescriptor(new BLE2902()); // allow notify subscriptions
 
-  // Add descriptor to allow notifications
-  pCharacteristic->addDescriptor(new BLE2902());
+    // --- Write characteristic ---
+    pWriteCharacteristic = pService->createCharacteristic(
+                        WRITE_CHAR_UUID,
+                        BLECharacteristic::PROPERTY_WRITE
+                      );
+    pWriteCharacteristic->setCallbacks(new CommandCallbacks()); // handle commands
 
-  // Start the service
-  pService->start();
+    // Start the service
+    pService->start();
 
-  // Start advertising
-  pServer->getAdvertising()->start();
-  Serial.println("Waiting for BLE client to connect...");
+    // Start advertising
+    pServer->getAdvertising()->start();
+    Serial.println("Waiting for BLE client to connect...");
 }
+
 
 void BluetoothTransmit(){
   int chunkSizes[] = {9, 6, 6, 6, 6, 6};
