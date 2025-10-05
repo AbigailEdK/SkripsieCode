@@ -146,10 +146,10 @@ void AHRScalibrateMag(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms){
   magBiasY = (float)sumY / samples;
   magBiasZ = (float)sumZ / samples;
 
-  Serial.print("Mag biases: "); 
-  Serial.print(magBiasX); Serial.print(",");
-  Serial.print(magBiasY); Serial.print(",");
-  Serial.println(magBiasZ); 
+  // Serial.print("Mag biases: "); 
+  // Serial.print(magBiasX); Serial.print(",");
+  // Serial.print(magBiasY); Serial.print(",");
+  // Serial.println(magBiasZ); 
 
 }
 
@@ -203,7 +203,7 @@ void AHRSPoll(uint8_t sensor_addr) {
   Wire.requestFrom(MAG_ADR, (uint8_t)6);
 
   uint8_t mag_raw[6];
-  for (int i = 0; i < 6; i++) {mag_raw[i] = Wire.read(); Serial.println(mag_raw[i]);}
+  for (int i = 0; i < 6; i++) {mag_raw[i] = Wire.read();}
 
   int16_t mx_raw = (int16_t)(mag_raw[1] << 8 | mag_raw[0]);
   int16_t my_raw = (int16_t)(mag_raw[3] << 8 | mag_raw[2]);
@@ -213,10 +213,10 @@ void AHRSPoll(uint8_t sensor_addr) {
   float my_uT = (my_raw - magBiasY) * 0.15f;
   float mz_uT = (mz_raw - magBiasZ) * 0.15f;
 
-  Serial.print("Raw mag: "); 
-  Serial.print(mx_raw); Serial.print(",");
-  Serial.print(my_raw); Serial.print(",");
-  Serial.println(mz_raw); 
+  // Serial.print("Raw mag: "); 
+  // Serial.print(mx_raw); Serial.print(",");
+  // Serial.print(my_raw); Serial.print(",");
+  // Serial.println(mz_raw); 
 
   dataBuffer[6] = mx_uT;
   dataBuffer[7] = my_uT;
@@ -241,7 +241,7 @@ void AHRSPoll(uint8_t sensor_addr) {
   // // ----- BLUETOOTH -----
   // Format as CSV string
   
-  delay(5);
+  delay(2);
 
 }
 

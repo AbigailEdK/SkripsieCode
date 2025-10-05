@@ -44,13 +44,13 @@ void loop() {
         CommandChecker(cmd);
     }
 
-    if (CALIB2 || pollSens) {
+    if (CALIB1 || CALIB2 || pollSens) {
       MUXreadSensors();
     }
 
     } else {
       Serial.println("Advertising...");
-      delay(10000);
+      delay(1000);
 
   }
 }

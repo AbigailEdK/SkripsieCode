@@ -236,27 +236,53 @@ void BluetoothSerialStart(){
 }
 
 
-void BluetoothTransmit(){
-  int chunkSizes[] = {9, 6, 6, 6, 6, 6};
-  int index = 0;
+// void BluetoothTransmit(){
+//   int chunkSizes[] = {9, 6, 6, 6, 6, 6};
+//   int index = 0;
 
-  for (int chunk = 0; chunk < 6; chunk++) {
-      int size = chunkSizes[chunk];
-      char msg[200];  // make sure this is large enough for each chunk
-      int offset = 0;
+//   for (int chunk = 0; chunk < 6; chunk++) {
+//       int size = chunkSizes[chunk];
+//       char msg[200];  // make sure this is large enough for each chunk
+//       int offset = 0;
 
-      for (int i = 0; i < size; i++) {
-          offset += snprintf(msg + offset, sizeof(msg) - offset, "%f", dataBuffer[index]);
-          index++;
+//       for (int i = 0; i < size; i++) {
+//           offset += snprintf(msg + offset, sizeof(msg) - offset, "%.3f", dataBuffer[index]);
+//           index++;
 
-          if (i < size - 1) {
-              offset += snprintf(msg + offset, sizeof(msg) - offset, ",");
-          }
-      }
+//           if (i < size - 1) {
+//               offset += snprintf(msg + offset, sizeof(msg) - offset, ",");
+//           }
+//       }
 
-      msg[offset] = '\0';
-      pCharacteristic->setValue(msg);
-      pCharacteristic->notify();  // send this chunk
-      delay(10);                  // small delay to prevent BLE overflow
-  }
+//       msg[offset] = '\0';
+//       pCharacteristic->setValue(msg);
+//       pCharacteristic->notify();  // send this chunk
+//       delay(10);                  // small delay to prevent BLE overflow
+//   }
+// }
+
+void BluetoothTransmit() {
+    int chunkSizes[] = {21, 18};  // two chunks: palm+F1+F2, F3+F4+F5
+    int index = 0;
+
+    for (int chunk = 0; chunk < 2; chunk++) {
+        int size = chunkSizes[chunk];
+        char msg[300];  // make sure this is large enough for the bigger chunks
+        int offset = 0;
+
+        for (int i = 0; i < size; i++) {
+            offset += snprintf(msg + offset, sizeof(msg) - offset, "%.3f", dataBuffer[index]);
+            index++;
+
+            if (i < size - 1) {
+                offset += snprintf(msg + offset, sizeof(msg) - offset, ",");
+            }
+        }
+
+        msg[offset] = '\0';
+        pCharacteristic->setValue(msg);
+        pCharacteristic->notify();  // send this chunk
+        delay(2);                  // smaller delay to prevent BLE overflow
+    }
 }
+

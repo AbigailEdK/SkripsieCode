@@ -38,7 +38,7 @@ import pybullet as p
 import pybullet_data
 import os
 from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
-import hand  # your hand module
+from hand import Hand
 
 # -------------------------
 # PyBullet setup
@@ -64,31 +64,6 @@ def set_hand_joint_angles(angles_dict):
         )
 
 # -------------------------
-# Async calibration
-# -------------------------
-# async def run_calibration(hand_obj):
-#     print("Calibrating splay position. Place palm flat and hold still.")
-#     await asyncio.to_thread(input, "Press Enter to start...")
-#     await send_command("CALIBRATE")
-
-#     splay_samples = []
-#     for _ in range(100):
-#         frame = await get_full_hand_frame_async()
-#         splay_samples.append(frame)
-
-#     print("Calibrating fist position. Make a fist and hold still.")
-#     await asyncio.to_thread(input, "Press Enter to start...")
-#     await send_command("CALIBRATE")
-
-#     fist_samples = []
-#     for _ in range(100):
-#         frame = await get_full_hand_frame_async()
-#         fist_samples.append(frame)
-
-#     # You can store or process these samples in hand_obj as needed
-#     return hand_obj
-
-# -------------------------
 # Main async loop
 # -------------------------
 async def main():
@@ -97,25 +72,27 @@ async def main():
         return
 
     # 2. Create hand object
-    hand = hand.Hand(200)
+    hand = Hand(200)
 
     # 3. Run calibration
     hand = await run_calibration(hand)
 
+    await send_command("POLL")  
     print("Starting live hand simulation. Press Ctrl+C to stop.")
 
     try:
         while True:
             frame = await get_full_hand_frame_async()
             if frame is not None:
-                joint_angles = hand_obj.frame_to_joint_angles(frame)
+                joint_angles = hand.frame_to_joint_angles(frame)
                 set_hand_joint_angles(joint_angles)
 
             p.stepSimulation()
-            await asyncio.sleep(1/240)  # Non-blocking sleep for event loop
+            await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
 
     except KeyboardInterrupt:
         print("Stopping simulation.")
+        await send_command("POLL")  
     finally:
         await disconnect_ble()
         p.disconnect()
