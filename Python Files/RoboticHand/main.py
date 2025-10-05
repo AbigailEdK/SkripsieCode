@@ -77,8 +77,10 @@ async def main():
     # 3. Run calibration
     hand = await run_calibration(hand)
 
-    await send_command("POLL")  
-    print("Starting live hand simulation. Press Ctrl+C to stop.")
+    print("Ready for live data capture.")
+    await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
+
+    await send_command("POLL")
 
     try:
         while True:

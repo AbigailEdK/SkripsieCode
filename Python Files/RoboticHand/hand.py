@@ -110,7 +110,7 @@ class Hand:
             self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
         else:
             # Use IMU mode (no magnetometer) to avoid magnetic interference issues
-            self.palmQuat = self.madgwickPalm.updateIMU(self.palmQuat, gyr, acc)
+            self.palmQuat = self.madgwickPalm.updateMARG(self.palmQuat, gyr, acc, mag)
 
     def _fingerMadgwick(self, fingersRaw):
         """Apply Madgwick filter to finger data - FIXED VERSION"""
@@ -160,7 +160,7 @@ class Hand:
                 self.euler[i+1] = relative_rot.as_euler('ZYX', degrees=True)
                 
             # DEBUG: Print actual Euler values
-            print(f"ACTUAL EULER - Palm: {self.euler[0]}, F1: {self.euler[1]}")
+            # print(f"ACTUAL EULER - Palm: {self.euler[0]}, F1: {self.euler[1]}")
             
         except Exception as e:
             print(f"Error in Euler conversion: {e}")
@@ -190,14 +190,14 @@ class Hand:
     def _processPacket(self, frame):
         """Process incoming data packets with validation"""
         try:
-            print(f"RAW FRAME LENGTH: {len(frame)}")  # DEBUG
-            print(f"RAW FRAME FIRST 10: {frame[:10]}")  # DEBUG
+            # print(f"RAW FRAME LENGTH: {len(frame)}")  # DEBUG
+            # print(f"RAW FRAME FIRST 10: {frame[:10]}")  # DEBUG
             
             P, fingers = self._unwrapPacket(frame)
             
             # DEBUG: Print raw sensor values
-            print(f"PALM ACC: {P[0:3]} GYR: {P[3:6]}") 
-            print(f"F1 ACC: {fingers[0][0:3]} GYR: {fingers[0][3:6]}")
+            # print(f"PALM ACC: {P[0:3]} GYR: {P[3:6]}") 
+            # print(f"F1 ACC: {fingers[0][0:3]} GYR: {fingers[0][3:6]}")
             
             # Validate data isn't all zeros or NaN
             if np.any(np.isnan(P)) or np.all(P == 0):
@@ -208,8 +208,8 @@ class Hand:
             self._fingerMadgwick(fingers)
             
             # DEBUG: Print quaternions after update
-            print(f"Palm Quat: {self.palmQuat}")
-            print(f"F1 Quat: {self.fingerQuats[0]}")
+            # print(f"Palm Quat: {self.palmQuat}")
+            # print(f"F1 Quat: {self.fingerQuats[0]}")
             
         except Exception as e:
             print(f"Error processing packet: {e}")
@@ -250,8 +250,8 @@ class Hand:
         self._madgToEuler()
         
         # DEBUG: Check if Rotation objects have valid data
-        print(f"Palm Rotation as matrix: {self.palmRot.as_matrix()}")
-        print(f"F1 Rotation as matrix: {self.fingerRots[0].as_matrix()}")
+        # print(f"Palm Rotation as matrix: {self.palmRot.as_matrix()}")
+        # print(f"F1 Rotation as matrix: {self.fingerRots[0].as_matrix()}")
         
         return self.euler
     

@@ -36,11 +36,26 @@ void AHRSGyroStart(uint8_t sensor_addr){
   delay(10);
 }
 
+// void AHRSMagStart(uint8_t sensor_addr){
+//   SensorTransmit(sensor_addr, CNTL3, 0x01); // Reset magnetometer
+//   delay(20);
+//   SensorTransmit(sensor_addr, CNTL2, 0x08); // Set measurement mode to 100 Hz
+//   delay(10);
+// }
+
 void AHRSMagStart(uint8_t sensor_addr){
-  SensorTransmit(sensor_addr, CNTL3, 0x01); // Reset magnetometer
+  // Reset
+  SensorTransmit(sensor_addr, CNTL3, 0x01);
+  delay(50); // longer delay
+
+  // Continuous measurement mode
+  SensorTransmit(sensor_addr, CNTL2, 0x08);
   delay(10);
-  SensorTransmit(sensor_addr, CNTL2, 0x08); // Set measurement mode to 100 Hz
-  delay(10);
+
+  // Read back
+  uint8_t mode = SensorReceive(sensor_addr, CNTL2);
+  Serial.print("Mag mode after init = 0x");
+  Serial.println(mode, HEX);
 }
 
 void AHRSControlStart(uint8_t sensor_addr){
@@ -158,6 +173,7 @@ void AHRSStart(){
   AHRSControlStart(AHRS_ADR);
   AHRSAccelStart(AHRS_ADR);
   AHRSGyroStart(AHRS_ADR);
+  delay(20);
   AHRSMagStart(MAG_ADR);
 
   AHRScalibrateAccel(AHRS_ADR);
@@ -196,6 +212,10 @@ void AHRSPoll(uint8_t sensor_addr) {
   dataBuffer[4] = gy_raw * scale_GYRO - gyroBiasY;
   dataBuffer[5] = gz_raw * scale_GYRO - gyroBiasZ;
 
+  uint8_t st1 = SensorReceive(MAG_ADR, 0x10);
+  // Serial.print("ST1 = 0x"); Serial.println(st1, HEX);
+  // if (!(st1 & 0x01)) return; // no new data yet
+
   // ----- Read magnetometer in one burst -----
   Wire.beginTransmission(MAG_ADR);
   Wire.write(HXL);  // start at HXL
@@ -209,9 +229,13 @@ void AHRSPoll(uint8_t sensor_addr) {
   int16_t my_raw = (int16_t)(mag_raw[3] << 8 | mag_raw[2]);
   int16_t mz_raw = (int16_t)(mag_raw[5] << 8 | mag_raw[4]);
 
-  float mx_uT = (mx_raw - magBiasX) * 0.15f;
-  float my_uT = (my_raw - magBiasY) * 0.15f;
-  float mz_uT = (mz_raw - magBiasZ) * 0.15f;
+  // Clear DRDY by reading ST2
+  uint8_t st2 = SensorReceive(MAG_ADR, 0x18);
+  // Serial.print("ST2 = 0x"); Serial.println(st2, HEX);
+
+  float mx_uT = (mx_raw) * 0.15f;
+  float my_uT = (my_raw) * 0.15f;
+  float mz_uT = (mz_raw) * 0.15f;
 
   // Serial.print("Raw mag: "); 
   // Serial.print(mx_raw); Serial.print(",");
@@ -227,21 +251,21 @@ void AHRSPoll(uint8_t sensor_addr) {
   // dataBuffer[8] = 0;
 
   // ----- Print / transmit CSV -----
-  Serial.print(" P: ");
-  Serial.print(dataBuffer[0]); Serial.print(",");
-  Serial.print(dataBuffer[1]); Serial.print(",");
-  Serial.print(dataBuffer[2]); Serial.print(",");
-  Serial.print(dataBuffer[3]); Serial.print(",");
-  Serial.print(dataBuffer[4]); Serial.print(",");
-  Serial.print(dataBuffer[5]); Serial.print(",");
-  Serial.print(dataBuffer[6]); Serial.print(",");
-  Serial.print(dataBuffer[7]); Serial.print(",");
-  Serial.println(dataBuffer[8]);
+  // Serial.print(" P: ");
+  // Serial.print(dataBuffer[0]); Serial.print(",");
+  // Serial.print(dataBuffer[1]); Serial.print(",");
+  // Serial.print(dataBuffer[2]); Serial.print(",");
+  // Serial.print(dataBuffer[3]); Serial.print(",");
+  // Serial.print(dataBuffer[4]); Serial.print(",");
+  // Serial.print(dataBuffer[5]); Serial.print(",");
+  // Serial.print(dataBuffer[6]); Serial.print(",");
+  // Serial.print(dataBuffer[7]); Serial.print(",");
+  // Serial.println(dataBuffer[8]);
 
   // // ----- BLUETOOTH -----
   // Format as CSV string
   
-  delay(2);
+  // delay(2);
 
 }
 
