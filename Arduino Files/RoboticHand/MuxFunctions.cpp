@@ -3,6 +3,7 @@
 #include "IMUAddresses.h"
 #include "MuxAddresses.h"
 #include "AHRSAddresses.h"
+#include "MadgwickAHRS.h"
 
 // Sensor initialiser through mux
 void muxStartup(){

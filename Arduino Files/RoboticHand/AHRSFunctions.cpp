@@ -3,6 +3,7 @@
 #include "IMUAddresses.h"
 #include "MuxAddresses.h"
 #include "AHRSAddresses.h"
+#include "MadgwickAHRS.h"
 
 
 // VARIABLES -------------------------------------------
@@ -21,6 +22,9 @@ float gyroBiasZ = 0;
 float magBiasX = 0;
 float magBiasY = 0;
 float magBiasZ = 0;
+
+float ax_g, ay_g, az_g;     // Accelerometer data in g
+float gx_rad, gy_rad, gz_rad; // Gyroscope data in rad/s
 
 // FUNCTIONS -------------------------------------------
 void AHRSAccelStart(uint8_t sensor_addr){
@@ -258,7 +262,12 @@ void AHRSPoll(uint8_t sensor_addr) {
   // dataBuffer[7] = 0;
   // dataBuffer[8] = 0;
 
-  filter_AHRS.update(gx_rad, gy_rad, gz_rad, ax_g, ay_g, az_g, mx_uT, my_uT, mz_uT);
+  filter_main.update(gx_rad, gy_rad, gz_rad, ax_g, ay_g, az_g, mx_uT, my_uT, mz_uT);
+
+  dataBuffer[0] = (int16_t)(filter_main.getQ0() * 32767);
+  dataBuffer[1] = (int16_t)(filter_main.getQ1() * 32767);
+  dataBuffer[2] = (int16_t)(filter_main.getQ2() * 32767);
+  dataBuffer[3] = (int16_t)(filter_main.getQ3() * 32767);
 
   // ----- Print / transmit CSV -----
   // Serial.print(" P: ");

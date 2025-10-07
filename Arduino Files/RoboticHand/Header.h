@@ -8,7 +8,7 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
-#include <MadgwickAHRS.h>
+#include "MadgwickAHRS.h"
 
 // BLE service and characteristic UUIDs
 #define SERVICE_UUID        "12345678-1234-1234-1234-123456789abc"
@@ -26,7 +26,7 @@ extern bool commandReady;
 extern volatile bool  Output;
 enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP, CMD_CALIB1, CMD_CALIB2 };
 extern volatile bool  pollSens;
-extern int16_t dataBuffer[39];
+extern int16_t dataBuffer[24];
 
 extern volatile bool CALIB1;
 extern volatile bool CALIB2;
@@ -56,11 +56,12 @@ extern float gyroBiasZ;
 extern float magBiasX;
 extern float magBiasY;
 extern float magBiasZ;
+extern float ax_g, ay_g, az_g;     // Accelerometer data in g
+extern float gx_rad, gy_rad, gz_rad; // Gyroscope data in rad/s
 
 // MADGWICK VARIABLES
 extern Madgwick filter_main;       // For AHRS (with mag)
 extern Madgwick filter_imus[5];    // For the 5 IMU-only sensors
-
 
 // Admin Functions -------------------------------------
 void startScreen();

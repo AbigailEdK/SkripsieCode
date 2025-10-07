@@ -2,6 +2,7 @@
 #include "PinDefinitions.h"
 #include "IMUAddresses.h"
 #include "BluetoothSerial.h"
+#include "MadgwickAHRS.h"
 
 // VARIABLES -------------------------------------------
 float imuData[6];  
@@ -194,10 +195,10 @@ void transmitData(uint8_t sensor_addr, uint8_t sensor_num) {
 
     filter_imus[IMUCounter].updateIMU(gx, gy, gz, ax, ay, az);
 
-    dataBuffer[5 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].q0 * 32767);
-    dataBuffer[6 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].q1 * 32767);
-    dataBuffer[7 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].q2 * 32767);
-    dataBuffer[8 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].q3 * 32767);
+    dataBuffer[5 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].getQ0() * 32767);
+    dataBuffer[6 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].getQ1() * 32767);
+    dataBuffer[7 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].getQ2() * 32767);
+    dataBuffer[8 + IMUCounter*4] = (int16_t)(filter_imus[IMUCounter].getQ3() * 32767);
 
     // // ----- Send CSV data over Serial (Python-friendly) -----
     // Serial.print("F"); Serial.print(IMUCounter+1); Serial.print(": ");
