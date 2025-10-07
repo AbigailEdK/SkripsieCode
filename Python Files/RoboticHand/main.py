@@ -64,8 +64,20 @@ def set_hand_joint_angles(angles_dict):
         )
 
 # -------------------------
-# Main async loop
+# Main async loop (fixed)
 # -------------------------
+
+async def process_frames(hand):
+    """Continuously process incoming hand frames in a separate async task."""
+    while True:
+        frame = await get_full_hand_frame_async()
+        if frame:
+            # Offload heavy calculations to a thread
+            joint_angles = await asyncio.to_thread(hand.frame_to_joint_angles, frame)
+            set_hand_joint_angles(joint_angles)
+        await asyncio.sleep(0.0005)  # small sleep to yield to event loop
+
+
 async def main():
     # 1. Connect BLE
     if not await connect_ble():
@@ -78,29 +90,30 @@ async def main():
     hand = await run_calibration(hand)
 
     print("Ready for live data capture.")
-    await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
+    input("Press Enter to start streaming...")  # blocking input before streaming
 
+    # 4. Start BLE streaming
     await send_command("POLL")
 
+    # 5. Start frame processing as a background task
+    asyncio.create_task(process_frames(hand))
+
     try:
+        # 6. Run PyBullet simulation loop
         while True:
-            frame = await get_full_hand_frame_async()
-            if frame is not None:
-                joint_angles = hand.frame_to_joint_angles(frame)
-                set_hand_joint_angles(joint_angles)
-
             p.stepSimulation()
-            await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
-
+            await asyncio.sleep(0.005)  # yield to BLE event loop
     except KeyboardInterrupt:
         print("Stopping simulation.")
-        await send_command("POLL")  
     finally:
+        # 7. Stop BLE streaming and disconnect
+        await send_command("STOP")  # optional: stop streaming if supported
         await disconnect_ble()
         p.disconnect()
+
 
 # -------------------------
 # Entry point
 # -------------------------
 if __name__ == "__main__":
-    asyncio.run(main())  # Single event loop for everything
+    asyncio.run(main())

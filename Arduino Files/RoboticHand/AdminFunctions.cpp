@@ -299,11 +299,12 @@ void BluetoothSerialStart(){
 
 void BluetoothTransmit() {
     const int chunkSize = 24;  // 6 quaternions * 4 values each
-  
+
+    Serial.println("YOOHOO");
     // Send raw bytes of the first 24 int16_t values in dataBuffer
     pCharacteristic->setValue((uint8_t*)dataBuffer, chunkSize * sizeof(int16_t));
     pCharacteristic->notify();
-
+    memset(dataBuffer, 0, sizeof(dataBuffer));
     delay(2);  // small delay to avoid BLE overflow
 }
 

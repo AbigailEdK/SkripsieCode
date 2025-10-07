@@ -21,34 +21,21 @@ full_frame_length = 24
 ble_client = None
 
 def handle_notification(sender, data: bytes):
-    """
-    Called whenever the BLE characteristic sends a notification.
-    Unpacks 24 int16_t values, rescales them back to floats in [-1, 1].
-    """
+    global hand_frame_buffer
     try:
         if len(data) != CHUNK_BYTES:
-            print(f"Unexpected data length: {len(data)} (expected {CHUNK_BYTES})")
-            return
+            return  # silently ignore bad packet
 
-        # '<' = little-endian, 'h' = int16_t
         values = struct.unpack('<' + 'h'*CHUNK_SIZE, data)
-
-        # Convert back to floats
         quats = [v / 32767.0 for v in values]
 
-        # Print neatly, 6 quaternions of 4 values each
-        for i in range(6):
-            q = quats[i*4:(i+1)*4]
-            print(f"Q{i+1}: {q}")
-        print()  # newline between chunks
+        # Only append to buffer
+        with hand_frame_lock:
+            hand_frame_buffer.extend(quats)
 
     except Exception as e:
-        print("Error decoding notification:", e)
-    
-    # Append to global buffer
-    global hand_frame_buffer        
-    with hand_frame_lock:
-        hand_frame_buffer.extend(quats)
+        print("Notification error:", e)
+
 
 
 def get_full_hand_frame():
