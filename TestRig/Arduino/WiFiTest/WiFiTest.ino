@@ -24,7 +24,7 @@ void setup() {
   // // AHRSStart();
   // IMUStart(LSM_ADR);
   
-  startScreen();
+//   startScreen();
 }
 
 void loop() {

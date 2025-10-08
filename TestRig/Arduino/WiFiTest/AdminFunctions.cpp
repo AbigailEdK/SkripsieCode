@@ -18,8 +18,8 @@ bool deviceConnected = false;
 String receivedCommand = "";
 bool commandReady = false;
 
-const char* ssid = "ESP32_Host";
-const char* password = "12345678";  // Must be at least 8 characters
+const char* ssid = "Lucifer";
+const char* password = "Abigailef";  // Must be at least 8 characters
 WiFiServer server(5000);
 WiFiClient client;   // global or static local
 
@@ -241,13 +241,18 @@ void BluetoothSerialStart(){
 }
 
 void WiFiStart() {
-  WiFi.softAP(ssid, password);
-  Serial.println("Access Point started");
-  Serial.print("IP address: ");
-  Serial.println(WiFi.softAPIP());
+  WiFi.begin(ssid, password);
+
+  Serial.print("Connecting to Wi-Fi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+  Serial.print("Connected! IP address: ");
+  Serial.println(WiFi.localIP());
 
   server.begin();
-  Serial.println("Server started, waiting for client...");
 }
 
 void checkClient() {
