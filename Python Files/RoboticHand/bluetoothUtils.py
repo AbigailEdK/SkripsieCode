@@ -3,6 +3,10 @@ import asyncio
 from bleak import BleakClient, BleakScanner
 import threading
 import struct
+from collections import deque
+
+hand_frame_queue = deque()
+
 
 DEVICE_NAME = "ESP32S3_BLE"
 CHARACTERISTIC_UUID = "abcd1234-5678-90ab-cdef-1234567890ab"
@@ -21,20 +25,20 @@ full_frame_length = 24
 ble_client = None
 
 def handle_notification(sender, data: bytes):
-    global hand_frame_buffer
     try:
         if len(data) != CHUNK_BYTES:
-            return  # silently ignore bad packet
+            return  # ignore bad packets
 
         values = struct.unpack('<' + 'h'*CHUNK_SIZE, data)
         quats = [v / 32767.0 for v in values]
 
-        # Only append to buffer
+        # push entire chunk into queue
         with hand_frame_lock:
-            hand_frame_buffer.extend(quats)
+            hand_frame_queue.append(quats)
 
     except Exception as e:
         print("Notification error:", e)
+
 
 
 
@@ -50,12 +54,14 @@ def get_full_hand_frame():
             return None
 
 async def get_full_hand_frame_async():
-    """Async version to await until a full frame is available."""
     while True:
-        frame = get_full_hand_frame()
-        if frame is not None:
-            return frame
-        await asyncio.sleep(0.001)
+        with hand_frame_lock:
+            if hand_frame_queue:
+                # pop the oldest chunk
+                frame = hand_frame_queue.popleft()
+                return frame
+        await asyncio.sleep(0.0005)  # smaller sleep = faster draining
+
 
 async def find_device_by_name(name: str):
     devices = await BleakScanner.discover()

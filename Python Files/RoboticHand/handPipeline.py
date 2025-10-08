@@ -2,7 +2,7 @@
 import numpy as np
 import asyncio
 from hand import Hand
-from bluetoothUtils import send_command, hand_frame_buffer, hand_frame_lock, get_full_hand_frame
+from bluetoothUtils import send_command, get_full_hand_frame_async
 
 # Calibration storage
 splaySamples = []
@@ -17,11 +17,7 @@ async def calibrate_position(prompt, command, num_samples=50):
 
     samples = []
     for _ in range(num_samples):
-        frame = None
-        while frame is None:
-            frame = get_full_hand_frame()  
-            if frame is None:
-                await asyncio.sleep(0.001)
+        frame = await get_full_hand_frame_async()  # waits until a frame is available
         samples.append(frame)
 
     await send_command(command)  # stop calibration pose

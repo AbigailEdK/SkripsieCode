@@ -38,7 +38,7 @@ import pybullet as p
 import pybullet_data
 import os
 from bluetoothUtils import connect_ble, disconnect_ble, send_command, get_full_hand_frame_async 
-from hand import Hand
+from hand import Hand 
 
 # -------------------------
 # PyBullet setup
