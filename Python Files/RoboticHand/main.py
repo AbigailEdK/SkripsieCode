@@ -37,8 +37,9 @@ import time
 import pybullet as p
 import pybullet_data
 import os
-from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
+# from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
 from hand import Hand
+from wifiUtils import connect_wifi, disconnect_wifi, get_full_hand_frame_async, send_command
 
 # -------------------------
 # PyBullet setup
@@ -67,8 +68,8 @@ def set_hand_joint_angles(angles_dict):
 # Main async loop
 # -------------------------
 async def main():
-    # 1. Connect BLE
-    if not await connect_ble():
+    # 1. Connect WiFi
+    if not await connect_wifi():
         return
 
     # 2. Create hand object
@@ -96,7 +97,7 @@ async def main():
         print("Stopping simulation.")
         await send_command("POLL")  
     finally:
-        await disconnect_ble()
+        await disconnect_wifi()
         p.disconnect()
 
 # -------------------------
