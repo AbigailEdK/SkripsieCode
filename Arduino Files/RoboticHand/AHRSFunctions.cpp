@@ -58,8 +58,8 @@ void AHRSMagStart(uint8_t sensor_addr){
 
   // Read back
   uint8_t mode = SensorReceive(sensor_addr, CNTL2);
-  Serial.print("Mag mode after init = 0x");
-  Serial.println(mode, HEX);
+  // Serial.print("Mag mode after init = 0x");
+  // Serial.println(mode, HEX);
 }
 
 void AHRSControlStart(uint8_t sensor_addr){

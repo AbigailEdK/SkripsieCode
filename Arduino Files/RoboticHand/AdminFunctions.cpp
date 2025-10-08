@@ -85,6 +85,10 @@ Commands parseCommand(const String &cmd) {
 }
 
 void CommandChecker(const String &cmd) {
+  if (cmd.length() == 0) {
+        return;  // Just ignore empty commands
+    }
+
     switch(parseCommand(cmd)) {
         case CMD_ADDR:
             I2C_AddressFinder();
@@ -298,14 +302,22 @@ void BluetoothSerialStart(){
 // }
 
 void BluetoothTransmit() {
-    const int chunkSize = 24;  // 6 quaternions * 4 values each
+    const int chunkSize = 12;  // Split into 2 packets of 12 values each
+    const int totalValues = 24;
 
     Serial.println("YOOHOO");
-    // Send raw bytes of the first 24 int16_t values in dataBuffer
+    
+    // Send first packet (12 values = 24 bytes)
     pCharacteristic->setValue((uint8_t*)dataBuffer, chunkSize * sizeof(int16_t));
     pCharacteristic->notify();
+    delay(10);  // Small delay between packets
+    
+    // Send second packet (next 12 values = 24 bytes)  
+    pCharacteristic->setValue((uint8_t*)&dataBuffer[chunkSize], chunkSize * sizeof(int16_t));
+    pCharacteristic->notify();
+    delay(10);
+    
     memset(dataBuffer, 0, sizeof(dataBuffer));
-    delay(2);  // small delay to avoid BLE overflow
+    delay(2);
 }
-
 
