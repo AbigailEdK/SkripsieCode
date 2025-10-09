@@ -29,11 +29,6 @@ void setup() {
 
 void loop() {
   if (deviceConnected) {
-    // FUNCTIONS TO CALL
-    // selectMuxChannel(F5);
-    // delay(100); 
-    // // AHRSPoll(AHRS_ADR);
-    // transmitData(LSM_ADR);
     
     if (commandReady) {
         CommandChecker(receivedCommand); // handle command
