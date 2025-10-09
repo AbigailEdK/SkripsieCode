@@ -70,7 +70,7 @@ void MUXreadSensors(){
   AHRSPoll(AHRS_ADR);   // Poll palm sensor
   // Serial.print(",");
   MUXreadIMUparser();   // Poll all IMUs
-  BluetoothTransmit(); // transmit new dataBuffer
+  // BluetoothTransmit(); // transmit new dataBuffer
 }
 
 void MUXreadIMUparser(){

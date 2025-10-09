@@ -6,8 +6,8 @@
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("Starting BLE Server on ESP32-S3...");
-  BluetoothSerialStart();
+  // Serial.println("Starting BLE Server on ESP32-S3...");
+  // BluetoothSerialStart();
 
   I2C_init(I2C_SDA, I2C_SCL); // Initialise I2C protocol
   delay(10); // give sensor time to wake up
@@ -27,19 +27,7 @@ void setup() {
   startScreen();
 }
 
-void loop() {
-  if (deviceConnected) {
-    // FUNCTIONS TO CALL
-    // selectMuxChannel(F5);
-    // delay(100); 
-    // // AHRSPoll(AHRS_ADR);
-    // transmitData(LSM_ADR);
-    
-    if (commandReady) {
-        CommandChecker(receivedCommand); // handle command
-        commandReady = false;            // reset flag
-    }
-
+void loop() {    
     if (Serial.available() > 0) {
         String cmd = Serial.readStringUntil('\n');
         cmd.trim();
@@ -49,10 +37,4 @@ void loop() {
     if (CALIB1 || CALIB2 || pollSens) {
       MUXreadSensors();
     }
-
-    } else {
-      Serial.println("Advertising...");
-      delay(1000);
-
-  }
 }
