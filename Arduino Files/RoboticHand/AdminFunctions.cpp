@@ -11,6 +11,8 @@ volatile bool pollSens = false;
 volatile bool CALIB1 = false;
 volatile bool CALIB2 = false;
 
+int packetCounter = 0;
+
 BLEServer* pServer = nullptr;
 BLECharacteristic* pCharacteristic = nullptr;
 BLECharacteristic* pWriteCharacteristic = nullptr; // add global pointer
@@ -304,8 +306,6 @@ void BluetoothSerialStart(){
 void BluetoothTransmit() {
     const int chunkSize = 12;  // Split into 2 packets of 12 values each
     const int totalValues = 24;
-
-    Serial.println("YOOHOO");
     
     // Send first packet (12 values = 24 bytes)
     pCharacteristic->setValue((uint8_t*)dataBuffer, chunkSize * sizeof(int16_t));
@@ -316,8 +316,25 @@ void BluetoothTransmit() {
     pCharacteristic->setValue((uint8_t*)&dataBuffer[chunkSize], chunkSize * sizeof(int16_t));
     pCharacteristic->notify();
     delay(10);
+
+    // pCharacteristic->setValue((uint8_t*)&dataBuffer[2*chunkSize], chunkSize * sizeof(int16_t));
+    // pCharacteristic->notify();
+    // delay(10);
+
+    // pCharacteristic->setValue((uint8_t*)&dataBuffer[3*chunkSize], chunkSize * sizeof(int16_t));
+    // pCharacteristic->notify();
+    // delay(10);
     
     memset(dataBuffer, 0, sizeof(dataBuffer));
     delay(2);
+
+    Serial.println(packetCounter);
+
+    packetCounter++;
+
+    if (packetCounter == 12){
+      // delay(50);
+      packetCounter = 0;
+    }
 }
 

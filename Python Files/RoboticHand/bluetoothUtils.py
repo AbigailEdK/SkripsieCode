@@ -6,15 +6,17 @@ import struct
 from collections import deque
 
 hand_frame_queue = deque()
+packet_queue = asyncio.Queue()
+
 
 DEVICE_NAME = "ESP32S3_BLE"
 CHARACTERISTIC_UUID = "abcd1234-5678-90ab-cdef-1234567890ab"
 WRITE_CHAR_UUID = "abcd5678-1234-90ab-cdef-1234567890ab"
 
 # Updated for 12 values per packet (not 24)
-CHUNK_SIZE = 12  # Now 12 values per packet (half of original)
+CHUNK_SIZE = 12  # Now 6 values per packet (half of original)
 BYTES_PER_VALUE = 2
-CHUNK_BYTES = CHUNK_SIZE * BYTES_PER_VALUE  # 24 bytes per packet
+CHUNK_BYTES = CHUNK_SIZE * BYTES_PER_VALUE  # 12 bytes per packet
 
 # For reassembling two packets into one frame
 packet_buffer = []
@@ -30,35 +32,10 @@ packet_count = 0
 ble_client = None
 
 def handle_notification(sender, data: bytes):
-    global packet_buffer, packet_count
-    
-    try:
-        # Check if we received the correct packet size (12 values = 24 bytes)
-        if len(data) != CHUNK_BYTES:
-            print(f"Unexpected packet size: {len(data)} bytes, expected {CHUNK_BYTES}")
-            return
+    values = struct.unpack('<12h', data)
+    quats = [v/32767.0 for v in values]
+    asyncio.get_event_loop().call_soon_threadsafe(packet_queue.put_nowait, quats)
 
-        # Unpack 12 int16 values
-        values = struct.unpack('<' + 'h'*CHUNK_SIZE, data)
-        quats = [v / 32767.0 for v in values]
-
-        # Add to packet buffer
-        with hand_frame_lock:
-            packet_buffer.extend(quats)
-            packet_count += 1
-            
-            # When we have 2 packets (24 values), push to queue and clear buffer
-            if len(packet_buffer) >= full_frame_length:
-                frame = packet_buffer[:full_frame_length]
-                hand_frame_queue.append(frame)
-                packet_buffer = packet_buffer[full_frame_length:]  # Keep any extra data
-                
-            # Print stats every 50 packets for monitoring
-            if packet_count % 50 == 0:
-                print(f"BLE Stats: {packet_count} packets received, {len(hand_frame_queue)} frames queued")
-
-    except Exception as e:
-        print("Notification error:", e)
 
 def get_full_hand_frame():
     """Return a full hand frame if available, else None."""
@@ -68,14 +45,18 @@ def get_full_hand_frame():
         else:
             return None
 
-async def get_full_hand_frame_async():
-    """Async version to get full hand frame."""
-    while True:
-        with hand_frame_lock:
-            if hand_frame_queue:
-                frame = hand_frame_queue.popleft()
-                return frame
-        await asyncio.sleep(0.001)  # Small sleep to prevent busy waiting
+async def get_full_hand_frame_async(timeout=0.05):  # 50 ms timeout per packet
+    frame = []
+    while len(frame) < 24:
+        try:
+            packet = await asyncio.wait_for(packet_queue.get(), timeout=timeout)
+            frame.extend(packet)
+        except asyncio.TimeoutError:
+            print("Timeout waiting for packet, continuing...")
+            # Decide if you want to break or keep waiting
+            continue
+    # await send_command("CHECK")
+    return frame[:24]
 
 async def find_device_by_name(name: str):
     """Find BLE device by name."""

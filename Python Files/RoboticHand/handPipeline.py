@@ -11,14 +11,19 @@ fistSamples = []
 async def calibrate_position(prompt, command, num_samples=50):
     """Calibrate a hand position (splay or fist)."""
     print(prompt)
+
     await asyncio.to_thread(input, "Press Enter to start...")
 
     await send_command(command)
+
+    if command == "CALIB1":
+        await asyncio.sleep(10)  # longer wait for splay
 
     samples = []
     for _ in range(num_samples):
         frame = await get_full_hand_frame_async()  # waits until a frame is available
         samples.append(frame)
+        # print(_, end='\r')
 
     await send_command(command)  # stop calibration pose
     return np.array(samples)

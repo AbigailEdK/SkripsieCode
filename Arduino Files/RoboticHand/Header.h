@@ -18,13 +18,17 @@
 extern BLEServer* pServer;
 extern BLECharacteristic* pCharacteristic;
 extern bool deviceConnected;
+extern bool ready;
 
 extern String receivedCommand;
 extern bool commandReady;
 
+extern int packetCounter;
+
+
 // EXTERNAL VARIABLES ----------------------------------
 extern volatile bool  Output;
-enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP, CMD_CALIB1, CMD_CALIB2 };
+enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP, CMD_CALIB1, CMD_CALIB2, CMD_CHECK };
 extern volatile bool  pollSens;
 extern int16_t dataBuffer[24];
 
