@@ -1,68 +1,48 @@
-# ble_utils.py
+# ble_utils_async.py
 import asyncio
 from bleak import BleakClient, BleakScanner
-import threading
 import struct
-from collections import deque
 
-hand_frame_queue = deque()
-
+# Constants
 DEVICE_NAME = "ESP32S3_BLE"
 CHARACTERISTIC_UUID = "abcd1234-5678-90ab-cdef-1234567890ab"
 WRITE_CHAR_UUID = "abcd5678-1234-90ab-cdef-1234567890ab"
 
-# Updated for 12 values per packet (not 24)
-CHUNK_SIZE = 12  # Now 12 values per packet (half of original)
+CHUNK_SIZE = 4  # values per packet
 BYTES_PER_VALUE = 2
-CHUNK_BYTES = CHUNK_SIZE * BYTES_PER_VALUE  # 24 bytes per packet
+CHUNK_BYTES = CHUNK_SIZE * BYTES_PER_VALUE
 
-# For reassembling two packets into one frame
-hand_frame_buffer = []
-expected_packets_per_frame = 2  # We expect 2 packets of 12 values to make 24 total values
-
-hand_frame_lock = threading.Lock()
-full_frame_length = 24
-
-# Statistics for debugging
-packet_count = 0
-
-
-# Global client for persistent connection
+# Queue for full hand frames
+hand_frame_queue = asyncio.Queue()
+full_frame_length = 24  # 24 values = full frame
 ble_client = None
 
+packet_queue = asyncio.Queue()
+
+# Temporary buffer to accumulate incoming packets
+hand_frame_buffer = []
+
+# -------------------------
+# Notification callback
+# -------------------------
 def handle_notification(sender, data: bytes):
-    """BLE callback: decode data and append to buffer."""
-    global hand_frame_buffer
-    try:
-        values = struct.unpack('<' + 'h'*CHUNK_SIZE, data)
-        quats = [v / 32767.0 for v in values]
-        global packet_count
-        packet_count += 1
-        print(f"Packet {packet_count}: {quats}\n")
-        
-        with hand_frame_lock:
-            hand_frame_buffer.extend(quats)
-    except Exception as e:
-        print("Error decoding notification:", e)
+    values = struct.unpack('<' + 'h'*CHUNK_SIZE, data)
+    quats = [v / 32767.0 for v in values]
+    # print(f"Received packet: {quats}")  # <-- DEBUG: see incoming packets
+    asyncio.get_event_loop().call_soon_threadsafe(packet_queue.put_nowait, quats)
 
-def get_full_hand_frame():
-    """Return a full hand frame if available, else None."""
-    global hand_frame_buffer
-    with hand_frame_lock:
-        if len(hand_frame_buffer) >= full_frame_length:
-            frame = hand_frame_buffer[:full_frame_length]
-            hand_frame_buffer = hand_frame_buffer[full_frame_length:]
-            return frame
-        else:
-            return None
 
+
+
+# -------------------------
+# Async helpers
+# -------------------------
 async def get_full_hand_frame_async():
-    """Async version to await until a full frame is available."""
-    while True:
-        frame = get_full_hand_frame()
-        if frame is not None:
-            return frame
-        await asyncio.sleep(0.001)
+    frame = []
+    while len(frame) < full_frame_length:
+        packet = await packet_queue.get()
+        frame.extend(packet)
+    return frame[:full_frame_length]
 
 async def find_device_by_name(name: str):
     devices = await BleakScanner.discover()
@@ -72,7 +52,6 @@ async def find_device_by_name(name: str):
     return None
 
 async def connect_ble(device_name=DEVICE_NAME, uuid=CHARACTERISTIC_UUID):
-    """Persistent BLE connection."""
     global ble_client
     address = await find_device_by_name(device_name)
     if address is None:
@@ -83,12 +62,14 @@ async def connect_ble(device_name=DEVICE_NAME, uuid=CHARACTERISTIC_UUID):
     await ble_client.connect()
     if ble_client.is_connected:
         print(f"Connected to {address}")
+        # Start notifications
         await ble_client.start_notify(uuid, handle_notification)
+        print("Notifications started")
         return True
     return False
 
+
 async def disconnect_ble(uuid=CHARACTERISTIC_UUID):
-    """Disconnect BLE client."""
     global ble_client
     if ble_client and ble_client.is_connected:
         await ble_client.stop_notify(uuid)
@@ -97,14 +78,13 @@ async def disconnect_ble(uuid=CHARACTERISTIC_UUID):
         ble_client = None
 
 async def send_command(command: str, uuid=WRITE_CHAR_UUID):
-    """Send a command over BLE using persistent client."""
     global ble_client
     if ble_client is None or not ble_client.is_connected:
         print("BLE client not connected!")
         return False
     try:
         await ble_client.write_gatt_char(uuid, command.encode('utf-8'))
-        print(f"Command sent: {command}")
+        # print(f"Command sent: {command}")  # optional: comment out to avoid blocking
         return True
     except Exception as e:
         print(f"Error sending command: {e}")

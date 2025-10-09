@@ -302,22 +302,21 @@ void BluetoothSerialStart(){
 // }
 
 void BluetoothTransmit() {
-    const int chunkSize = 12;  // Split into 2 packets of 12 values each
-    const int totalValues = 24;
+    const int totalValues = 24;  
+    const int packetSize = 4;   // 6 packets per frame
+    const int numPackets = totalValues / packetSize;
 
-    Serial.println("YOOHOO");
-    
-    // Send first packet (12 values = 24 bytes)
-    pCharacteristic->setValue((uint8_t*)dataBuffer, chunkSize * sizeof(int16_t));
-    pCharacteristic->notify();
-    delay(10);  // Small delay between packets
-    
-    // Send second packet (next 12 values = 24 bytes)  
-    pCharacteristic->setValue((uint8_t*)&dataBuffer[chunkSize], chunkSize * sizeof(int16_t));
-    pCharacteristic->notify();
-    delay(10);
-    
-    memset(dataBuffer, 0, sizeof(dataBuffer));
-    delay(2);
+    for (int i = 0; i < numPackets; i++) {
+        pCharacteristic->setValue(
+            (uint8_t*)&dataBuffer[i * packetSize], 
+            packetSize * sizeof(int16_t)
+        );
+        pCharacteristic->notify();
+        delay(20);
+    }
 }
+
+
+
+
 

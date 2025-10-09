@@ -2,7 +2,7 @@
 import numpy as np
 import time
 from hand import Hand
-from bluetoothUtils import get_full_hand_frame, get_full_hand_frame_async, send_command
+from bluetoothUtils import get_full_hand_frame_async, send_command
 import asyncio
 import time
 import numpy as np
