@@ -1,14 +1,22 @@
-from ahrs.filters import Madgwick
 import numpy as np
+from ahrs.filters import Madgwick
 from scipy.spatial.transform import Rotation as R
 
 
 class Hand:
-    FINGER_NAMES = ["F1", "F2", "F3", "F4", "F5"]
-    FINGER_TO_NAME = {"F1":"pinkie", "F2":"ring", "F3":"middle", "F4":"index", "F5":"thumb"}
+    """
+    Represents a human hand modeled from IMU sensor data using Madgwick filters.
+    Handles calibration, orientation tracking, and conversion to joint angles.
+    """
 
-    def __init__(self, sample_rate):
-        # Right-hand joint mapping
+    FINGER_NAMES = ["F1", "F2", "F3", "F4", "F5"]
+    FINGER_TO_NAME = {"F1": "pinkie", "F2": "ring", "F3": "middle", "F4": "index", "F5": "thumb"}
+
+    def __init__(self, sample_rate: float, debug: bool = False):
+        self.debug = debug
+        self.sample_rate = sample_rate
+
+        # === JOINT MAPPINGS ===
         self.right_hand_joints = {
             39: "right_wrist_rotation",
             40: "right_wrist_flexion",
@@ -29,340 +37,226 @@ class Hand:
             55: "right_thumb_distal",
         }
 
-        # Finger joint mapping for easier access
         self.finger_joint_mapping = {
-            "F5": [53, 54, 55],  # thumb - rotation, proximal, distal
-            "F4": [41, 42, 43],  # index - proximal, intermediate, distal
-            "F3": [44, 45, 46],  # middle - proximal, intermediate, distal
-            "F2": [47, 48, 49],  # ring - proximal, intermediate, distal
-            "F1": [50, 51, 52]   # pinky - proximal, intermediate, distal
+            "F5": [53, 54, 55], # Thumb
+            "F4": [41, 42, 43], # Index
+            "F3": [44, 45, 46], # Middle
+            "F2": [47, 48, 49], # Ring
+            "F1": [50, 51, 52]  # Pinkie
         }
 
-        # Joint movement ranges (radians)
+        # === JOINT RANGES ===
         self.joint_ranges = {
-            "F5": [1.0, 1.2, 0.8],   # thumb rotation, proximal, distal
-            "F4": [1.5, 1.0, 0.6],   # index proximal, intermediate, distal
-            "F3": [1.5, 1.0, 0.6],   # middle proximal, intermediate, distal
-            "F2": [1.5, 1.0, 0.6],   # ring proximal, intermediate, distal
-            "F1": [1.2, 0.8, 0.5]    # pinky proximal, intermediate, distal
+            "F5": [1.0, 1.2, 0.8],
+            "F4": [1.5, 1.0, 0.6],
+            "F3": [1.5, 1.0, 0.6],
+            "F2": [1.5, 1.0, 0.6],
+            "F1": [1.2, 0.8, 0.5]
         }
 
-        # Scaling factors for orientation to joint angle conversion
+        # === SCALING ===
         self.wrist_scale = 0.015
         self.finger_scale = 0.01
 
-        self.euler = [None]*6  # Euler angles (roll, pitch, yaw) for palm + 5 fingers
-        
-        # FIX: Initialize quaternions as float arrays, not integer arrays
-        self.madgwickFingers = [None]*5
-        self.fingerQuats = [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64) for _ in range(5)]  # FIX: Use float64
+        # === STATE VARIABLES ===
+        self.euler = [np.zeros(3)] * 6
+        self.palmQuat = np.array([1, 0, 0, 0], dtype=np.float64)
+        self.fingerQuats = [np.array([1, 0, 0, 0], dtype=np.float64) for _ in range(5)]
 
-        # Calibration data structures
-        self.SplayPosEuler = [None]*6  # Splayed position (max) for palm + 5 fingers
-        self.FistPosEuler = [None]*6   # Fist position (min) for palm + 5 fingers
+        # === FILTERS ===
+        self.madgwickPalm = Madgwick(frequency=sample_rate)
+        self.madgwickFingers = [Madgwick(frequency=sample_rate) for _ in range(5)]
+
+        # === CALIBRATION ===
+        self.SplayPosEuler = [None] * 6
+        self.FistPosEuler = [None] * 6
         self.calibrated = False
 
-        # Initialize Madgwick filters for all six entities
-        self.madgwickPalm = Madgwick(frequency=sample_rate)
-
-        for i in range(5):
-            self.madgwickFingers[i] = Madgwick(frequency=sample_rate)
-            # Quaternions already initialized above as float64
-
-        # FIX: Use float64 for palm quaternion
-        self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-
-        self.palmRot = R.from_quat(self.palmQuat)
-        self.fingerRots = [R.from_quat(q) for q in self.fingerQuats]
-
-    def _splaySet(self, splaySamples):
-        """Calibrate splay position (maximum extension)"""
-        samples_array = np.array(splaySamples)
-        averaged = np.mean(samples_array, axis=0)
-
-        self._processPacket(averaged)
-        self._madgToEuler()
-        self.SplayPosEuler = self.euler.copy()
-        
-    def _fistSet(self, fistSamples):
-        """Calibrate fist position (maximum flexion)"""
-        samples_array = np.array(fistSamples)
-        averaged = np.mean(samples_array, axis=0)
-
-        self._processPacket(averaged)
-        self._madgToEuler()
-        self.FistPosEuler = self.euler.copy()
-
+    # -------------------------------------------------------
+    # --- CALIBRATION ---
+    # -------------------------------------------------------
     def calibrate(self, splaySamples, fistSamples):
-        """Calibrate hand using splay and fist positions"""
-        self._splaySet(splaySamples)
-        self._fistSet(fistSamples)
+        """Calibrate splay and fist positions."""
+        self.SplayPosEuler = self._average_to_euler(splaySamples)
+        self.FistPosEuler = self._average_to_euler(fistSamples)
         self.calibrated = True
-        print("Hand calibration complete")
-        
-    def _palmMadgwick(self, palmRaw):
-        """Apply Madgwick filter to palm data - FIXED VERSION"""
-        acc = palmRaw[0:3]    # ax, ay, az
-        gyr = palmRaw[3:6]    # gx, gy, gz
-        mag = palmRaw[6:9]    # mx, my, mz
+        if self.debug:
+            print("✅ Hand calibration complete.")
 
-        if not self.calibrated:
-            self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    def _average_to_euler(self, samples):
+        """Convert averaged frame samples to Euler angles."""
+        averaged = np.mean(np.array(samples), axis=0)
+        self._process_packet(averaged)
+        return self._madg_to_euler()
+
+    # -------------------------------------------------------
+    # --- SENSOR PROCESSING ---
+    # -------------------------------------------------------
+    def _process_packet(self, frame):
+        """Validate and process raw sensor data frame."""
+        try:
+            P, fingers = self._unwrap_packet(frame)
+            if np.any(np.isnan(P)) or np.all(P == 0):
+                if self.debug: print("⚠️ Invalid palm data")
+                return
+
+            self._update_madgwick(P, fingers)
+
+        except Exception as e:
+            if self.debug: print(f"Error processing packet: {e}")
+
+    def _unwrap_packet(self, vals):
+        """Split a single flattened data frame into palm and 5 finger arrays."""
+        vals = np.array(vals)
+        P = vals[0:9]
+        fingers = vals[9:].reshape(5, 6)
+        return P, fingers
+
+    def _update_madgwick(self, palmRaw, fingersRaw):
+        # --- Freeze if motion is tiny ---
+        gyr_norm = np.linalg.norm(palmRaw[3:6])
+        acc_norm = np.linalg.norm(palmRaw[:3])
+        if gyr_norm < 0.05 and abs(acc_norm-1.0) < 0.05:
+            # Skip update for very small motion
+            return
+
+        # --- Update palm ---
+        acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
+        if np.linalg.norm(mag) < 0.1 or np.linalg.norm(mag) > 2:
+            self.palmQuat = self.madgwickPalm.updateIMU(self.palmQuat, gyr, acc)
         else:
-            # Use IMU mode (no magnetometer) to avoid magnetic interference issues
             self.palmQuat = self.madgwickPalm.updateMARG(self.palmQuat, gyr, acc, mag)
 
-    def _fingerMadgwick(self, fingersRaw):
-        """Apply Madgwick filter to finger data - FIXED VERSION"""
-        fingersRaw = np.array(fingersRaw)  # shape (5,6)
-        accs = fingersRaw[:, 0:3]
-        gyros = fingersRaw[:, 3:6]
-
-        # FIX: Always update finger Madgwick, not just when calibrated
+        # --- Update fingers ---
         for i in range(5):
-            self.fingerQuats[i] = self.madgwickFingers[i].updateIMU(
-                self.fingerQuats[i], gyros[i], accs[i]
-            )
-        
-        # Only apply relative transformation when calibrated
-        if self.calibrated:
-            self._updateFingersRelative()
+            a, g = fingersRaw[i, :3], fingersRaw[i, 3:]
+            if np.linalg.norm(g) < 0.05 and np.linalg.norm(a) < 0.05:
+                continue  # Skip if no motion
+            self.fingerQuats[i] = self.madgwickFingers[i].updateIMU(self.fingerQuats[i], g, a)
 
-    def _updateFingersRelative(self):
-        """Update finger quaternions relative to palm - FIXED VERSION"""
-        # Don't update the Rotation objects here - keep them as absolute orientations
-        # The relative transformation should only be applied when needed for Euler conversion
-        
-        # Just update the quaternions, keep Rotation objects as absolute
-        self.palmRot = R.from_quat(self.palmQuat)
-        
-        for i in range(5):
-            self.fingerRots[i] = R.from_quat(self.fingerQuats[i])
 
-    def _madgToEuler(self):
-        """Convert to Euler angles with proper relative transformation - FIXED VERSION"""
+    # -------------------------------------------------------
+    # --- EULER CONVERSION ---
+    # -------------------------------------------------------
+    def _madg_to_euler(self):
+        """Compute Euler angles for palm + fingers relative to palm with smoothing and deadband."""
+        eulers = [None] * 6
         try:
-            # Update palm rotation
-            self.palmRot = R.from_quat(self.palmQuat)
-            
-            # Get palm Euler angles (absolute)
-            self.euler[0] = self.palmRot.as_euler('ZYX', degrees=True)
-            
-            # For fingers, calculate relative to palm
-            palm_inv = self.palmRot.inv()
-            
+            palm_rot = R.from_quat(self.palmQuat)
+            eulers[0] = palm_rot.as_euler('ZYX', degrees=True)
+
+            palm_inv = palm_rot.inv()
             for i in range(5):
-                # Update finger rotation (absolute)
-                self.fingerRots[i] = R.from_quat(self.fingerQuats[i])
-                
-                # Calculate relative rotation for Euler conversion
-                relative_rot = palm_inv * self.fingerRots[i]
-                self.euler[i+1] = relative_rot.as_euler('ZYX', degrees=True)
-                
-            # DEBUG: Print actual Euler values
-            # print(f"ACTUAL EULER - Palm: {self.euler[0]}, F1: {self.euler[1]}")
-            
+                rel_rot = palm_inv * R.from_quat(self.fingerQuats[i])
+                eulers[i + 1] = rel_rot.as_euler('ZYX', degrees=True)
+
+            # --- smoothing & deadband ---
+            alpha = 0.2  # smoothing factor
+            deadband = 0.5  # degrees: changes smaller than this are ignored
+
+            for i in range(6):
+                if self.euler[i] is None:
+                    self.euler[i] = eulers[i]
+                else:
+                    # apply smoothing
+                    smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
+                    
+                    # apply deadband: ignore tiny changes
+                    delta = np.abs(smoothed - self.euler[i])
+                    smoothed[delta < deadband] = self.euler[i][delta < deadband]
+                    
+                    self.euler[i] = smoothed
+
         except Exception as e:
-            print(f"Error in Euler conversion: {e}")
-            # Fallback
-            self.euler[0] = [0, 0, 0]
-            for i in range(5):
-                self.euler[i+1] = [0, 0, 0]
+            if self.debug:
+                print(f"Error computing Euler: {e}")
+            self.euler = [np.zeros(3)] * 6
 
-    def _stripPacket(self, packet_str):
-        """Strip incoming data packets"""
-        s = packet_str.strip().rstrip('*').strip()
-        parts = [p.strip() for p in s.split(',') if p.strip() != ""]
-        vals = [float(p) for p in parts]
-        return vals
-
-    def _unwrapPacket(self, vals):
-        """Unwrap incoming data packets into palm and finger data"""
-        P = np.array(vals[0:9])     # Palm: [ax, ay, az, gx, gy, gz, mx, my, mz]
-        F1 = np.array(vals[9:15])   # F1: [ax, ay, az, gx, gy, gz]
-        F2 = np.array(vals[15:21])  # F2: [ax, ay, az, gx, gy, gz]
-        F3 = np.array(vals[21:27])  # F3: [ax, ay, az, gx, gy, gz]
-        F4 = np.array(vals[27:33])  # F4: [ax, ay, az, gx, gy, gz]
-        F5 = np.array(vals[33:39])  # F5: [ax, ay, az, gx, gy, gz]
-
-        return P, np.array([F1, F2, F3, F4, F5])
-    
-    def _processPacket(self, frame):
-        """Process incoming data packets with validation"""
-        try:
-            # print(f"RAW FRAME LENGTH: {len(frame)}")  # DEBUG
-            # print(f"RAW FRAME FIRST 10: {frame[:10]}")  # DEBUG
-            
-            P, fingers = self._unwrapPacket(frame)
-            
-            # DEBUG: Print raw sensor values
-            # print(f"PALM ACC: {P[0:3]} GYR: {P[3:6]}") 
-            # print(f"F1 ACC: {fingers[0][0:3]} GYR: {fingers[0][3:6]}")
-            
-            # Validate data isn't all zeros or NaN
-            if np.any(np.isnan(P)) or np.all(P == 0):
-                print("WARNING: Invalid palm data")
-                return
-                
-            self._palmMadgwick(P)
-            self._fingerMadgwick(fingers)
-            
-            # DEBUG: Print quaternions after update
-            # print(f"Palm Quat: {self.palmQuat}")
-            # print(f"F1 Quat: {self.fingerQuats[0]}")
-            
-        except Exception as e:
-            print(f"Error processing packet: {e}")
-
-    def normalized_finger_angles(self, euler_angles):
-        """
-        Use calibration data to normalize finger angles between fist (0) and splay (1) positions
-        Focuses on pitch component for flexion/extension
-        """
-        normalized = []
-        
-        for i in range(6):  # palm + 5 fingers
-            if self.SplayPosEuler[i] is None or self.FistPosEuler[i] is None:
-                normalized.append(0.5)  # Default middle position
-                continue
-                
-            current = np.array(euler_angles[i])
-            splay = np.array(self.SplayPosEuler[i])
-            fist = np.array(self.FistPosEuler[i])
-            
-            # Normalize pitch component (typically flexion/extension)
-            # Ensure we don't divide by zero
-            pitch_range = splay[1] - fist[1]
-            if abs(pitch_range) > 1e-6:  # Avoid division by zero
-                norm_pitch = (current[1] - fist[1]) / pitch_range
-            else:
-                norm_pitch = 0.5  # Default middle position
-                
-            normalized.append(np.clip(norm_pitch, 0.0, 1.0))
-    
-        return normalized
-
-    def updateHand(self, frame):
-        """
-        Update hand state with new frame - DEBUG VERSION
-        """
-        self._processPacket(frame)
-        self._madgToEuler()
-        
-        # DEBUG: Check if Rotation objects have valid data
-        # print(f"Palm Rotation as matrix: {self.palmRot.as_matrix()}")
-        # print(f"F1 Rotation as matrix: {self.fingerRots[0].as_matrix()}")
-        
         return self.euler
-    
+
+
+
+    # -------------------------------------------------------
+    # --- JOINT MAPPING ---
+    # -------------------------------------------------------
     def frame_to_joint_angles(self, frame):
-        """
-        Convert sensor orientations to URDF joint angles - FINAL WORKING VERSION
-        """
-        # Update hand state and get current Euler angles
-        euler_angles = self.updateHand(frame)
-        
+        self._process_packet(frame)
+        euler_angles = self._madg_to_euler()
+
+        if not self.calibrated:
+            return self._fallback_joint_mapping(euler_angles)
+
         joint_angles = {}
-        
-        # Wrist joints from palm orientation
-        # Use roll for wrist rotation, pitch for wrist flexion
-        palm_roll, palm_pitch, palm_yaw = euler_angles[0]
-        joint_angles[39] = np.clip(np.radians(palm_roll) * 0.5, -1.0, 1.0)   # wrist_rotation
-        joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1.0, 1.0)  # wrist_flexion
-        
-        # Finger joints - map pitch to flexion (most important for grasping)
-        for i, finger_name in enumerate(self.FINGER_NAMES):
-            finger_roll, finger_pitch, finger_yaw = euler_angles[i+1]
-            
-            joints = self.finger_joint_mapping[finger_name]
-            ranges = self.joint_ranges[finger_name]
-            
-            # Convert pitch to radians and normalize for flexion
-            # Positive pitch typically means finger extension, negative means flexion
-            pitch_rad = np.radians(finger_pitch)
-            
-            # Map pitch to joint angles (adjust these values based on your sensor orientation)
-            if finger_name == "F1":  # Thumb - different mapping
-                # Thumb uses different joints: rotation, proximal, distal
-                joint_angles[joints[0]] = np.clip(pitch_rad * 0.5, -1.0, 1.0)   # rotation
-                joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])  # proximal
-                joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2])  # distal
-            else:  # Other fingers
-                # Progressive flexion: proximal > intermediate > distal
-                flexion = np.clip(-pitch_rad * 2.0, 0, 1.0)  # Negative pitch for flexion
-                
-                joint_angles[joints[0]] = flexion * ranges[0]  # proximal
-                joint_angles[joints[1]] = flexion * ranges[1]  # intermediate  
-                joint_angles[joints[2]] = flexion * ranges[2]  # distal
-        
+        palm_roll, palm_pitch, _ = euler_angles[0]
+        # ignore tiny palm movements
+        if abs(palm_roll) < 2: palm_roll = 0
+        if abs(palm_pitch) < 2: palm_pitch = 0
+
+        joint_angles[39] = np.clip(np.radians(palm_roll) * 0.5, -1, 1)
+        joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1, 1)
+
+        for i, fname in enumerate(self.FINGER_NAMES):
+            _, pitch, _ = euler_angles[i + 1]
+            pitch_rad = np.radians(pitch)
+
+            # ignore tiny finger movements
+            if abs(pitch_rad) < 0.03:  # ~2 degrees
+                pitch_rad = 0
+
+            joints = self.finger_joint_mapping[fname]
+            ranges = self.joint_ranges[fname]
+
+            if fname == "F1":  # Thumb mapping
+                joint_angles[joints[0]] = np.clip(pitch_rad * 0.5, -1, 1)
+                joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])
+                joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2])
+            else:
+                flexion = np.clip(-pitch_rad * 2.0, 0, 1)
+                joint_angles[joints[0]] = flexion * ranges[0]
+                joint_angles[joints[1]] = flexion * ranges[1]
+                joint_angles[joints[2]] = flexion * ranges[2]
+
         return joint_angles
 
-    def _fallback_joint_mapping(self, euler_angles):
-        """
-        Fallback mapping when calibration is not available
-        Uses direct Euler angle to joint conversion
-        """
-        joint_angles = {}
-        
-        # Wrist joints
-        palm_roll, palm_pitch, palm_yaw = euler_angles[0]
-        joint_angles[39] = np.clip(palm_roll * self.wrist_scale * 0.5, -1.0, 1.0)
-        joint_angles[40] = np.clip(palm_pitch * self.wrist_scale * 0.5, -1.0, 1.0)
-        
-        # Finger joints - simple pitch mapping
-        for i, finger_name in enumerate(self.FINGER_NAMES):
-            finger_euler = euler_angles[i+1]
-            pitch = finger_euler[1]  # Use pitch component for flexion
-            
-            joints = self.finger_joint_mapping[finger_name]
-            ranges = self.joint_ranges[finger_name]
-            
-            # Simple normalized pitch mapping (assuming ±90 degree range)
-            norm_pitch = np.clip(pitch / 90.0, 0.0, 1.0)
-            
-            joint_angles[joints[0]] = norm_pitch * ranges[0] * 0.5
-            joint_angles[joints[1]] = norm_pitch * ranges[1] * 0.5
-            joint_angles[joints[2]] = norm_pitch * ranges[2] * 0.5
-        
-        return joint_angles
+    def _fallback_joint_mapping(self, eulers):
+        """Simple fallback when calibration data not available."""
+        joints = {}
+        palm_roll, palm_pitch, _ = eulers[0]
+        joints[39] = np.clip(palm_roll * self.wrist_scale, -1, 1)
+        joints[40] = np.clip(palm_pitch * self.wrist_scale, -1, 1)
 
+        for i, fname in enumerate(self.FINGER_NAMES):
+            _, pitch, _ = eulers[i + 1]
+            norm_pitch = np.clip(pitch / 90.0, 0, 1)
+            j = self.finger_joint_mapping[fname]
+            r = self.joint_ranges[fname]
+            joints[j[0]] = norm_pitch * r[0]
+            joints[j[1]] = norm_pitch * r[1]
+            joints[j[2]] = norm_pitch * r[2]
+        return joints
+
+    # -------------------------------------------------------
+    # --- STATUS & UTILITIES ---
+    # -------------------------------------------------------
     def getEuler(self):
-        """Get current Euler angles"""
+        """Return current Euler angles as dictionary."""
         return {
             "Palm": self.euler[0],
-            "Fingers": {
-                "F1": self.euler[1],
-                "F2": self.euler[2],
-                "F3": self.euler[3],
-                "F4": self.euler[4],
-                "F5": self.euler[5]
-            } 
-        }  
-    
+            "Fingers": {name: self.euler[i + 1] for i, name in enumerate(self.FINGER_NAMES)}
+        }
+
     def getQuats(self):
-        """Get current quaternions"""           
+        """Return current quaternions as dictionary."""
         return {
             "Palm": self.palmQuat,
-            "Fingers": {
-                "F1": self.fingerQuats[0],
-                "F2": self.fingerQuats[1],
-                "F3": self.fingerQuats[2],
-                "F4": self.fingerQuats[3],
-                "F5": self.fingerQuats[4],
-            } 
+            "Fingers": {name: self.fingerQuats[i] for i, name in enumerate(self.FINGER_NAMES)}
         }
 
     def get_calibration_status(self):
-        """Return calibration status and ranges"""
         if not self.calibrated:
-            return "Not calibrated"
-        
-        status = "Calibration Ranges:\n"
-        for i in range(6):
-            name = "Palm" if i == 0 else f"F{i}"
-            splay = self.SplayPosEuler[i]
-            fist = self.FistPosEuler[i]
-            range_vals = np.array(splay) - np.array(fist)
-            status += f"{name}: Pitch range = {range_vals[1]:.2f} degrees\n"
-            
-        return status
+            return "❌ Not calibrated"
+        msg = "✅ Calibration ranges:\n"
+        for i, name in enumerate(["Palm"] + self.FINGER_NAMES):
+            s, f = np.array(self.SplayPosEuler[i]), np.array(self.FistPosEuler[i])
+            msg += f"{name}: Pitch range = {(s[1] - f[1]):.2f}°\n"
+        return msg
