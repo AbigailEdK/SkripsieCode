@@ -27,6 +27,7 @@ extern volatile bool  Output;
 enum Commands {  CMD_ADDR, CMD_FREE, CMD_LOCK, CMD_POLL, CMD_UNKNOWN, CMD_HELP, CMD_CALIB1, CMD_CALIB2 };
 extern volatile bool  pollSens;
 extern int16_t dataBuffer[24];
+extern int packet_count;
 
 extern volatile bool CALIB1;
 extern volatile bool CALIB2;

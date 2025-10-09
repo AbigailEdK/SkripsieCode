@@ -270,11 +270,11 @@ void AHRSPoll(uint8_t sensor_addr) {
   dataBuffer[3] = (int16_t)(filter_main.getQ3() * 32767);
 
   // ----- Print / transmit CSV -----
-  // Serial.print(" P: ");
-  // Serial.print(dataBuffer[0]); Serial.print(",");
-  // Serial.print(dataBuffer[1]); Serial.print(",");
-  // Serial.print(dataBuffer[2]); Serial.print(",");
-  // Serial.print(dataBuffer[3]); Serial.print(",");
+  Serial.print(" P: ");
+  Serial.print(dataBuffer[0]); Serial.print(",");
+  Serial.print(dataBuffer[1]); Serial.print(",");
+  Serial.print(dataBuffer[2]); Serial.print(",");
+  Serial.println(dataBuffer[3]); // Serial.print(",");
   // Serial.print(dataBuffer[4]); Serial.print(",");
   // Serial.print(dataBuffer[5]); Serial.print(",");
   // Serial.print(dataBuffer[6]); Serial.print(",");

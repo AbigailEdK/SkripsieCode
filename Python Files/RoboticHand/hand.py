@@ -53,27 +53,27 @@ class Hand:
 
         self.euler = [None]*6  # Euler angles (roll, pitch, yaw) for palm + 5 fingers
         
-        # FIX: Initialize quaternions as float arrays, not integer arrays
-        self.madgwickFingers = [None]*5
-        self.fingerQuats = [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64) for _ in range(5)]  # FIX: Use float64
+        # # FIX: Initialize quaternions as float arrays, not integer arrays
+        # self.madgwickFingers = [None]*5
+        self.quats = [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64) for _ in range(6)]  # FIX: Use float64
 
         # Calibration data structures
         self.SplayPosEuler = [None]*6  # Splayed position (max) for palm + 5 fingers
         self.FistPosEuler = [None]*6   # Fist position (min) for palm + 5 fingers
         self.calibrated = False
 
-        # Initialize Madgwick filters for all six entities
-        self.madgwickPalm = Madgwick(frequency=sample_rate)
+        # # Initialize Madgwick filters for all six entities
+        # self.madgwickPalm = Madgwick(frequency=sample_rate)
 
-        for i in range(5):
-            self.madgwickFingers[i] = Madgwick(frequency=sample_rate)
-            # Quaternions already initialized above as float64
+        # for i in range(5):
+        #     self.madgwickFingers[i] = Madgwick(frequency=sample_rate)
+        #     # Quaternions already initialized above as float64
 
         # FIX: Use float64 for palm quaternion
-        self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        # self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
 
-        self.palmRot = R.from_quat(self.palmQuat)
-        self.fingerRots = [R.from_quat(q) for q in self.fingerQuats]
+        self.palmRot = R.from_quat(self.quats[0])
+        self.fingerRots = [R.from_quat(q) for q in self.quats[1:]]
 
     def _splaySet(self, splaySamples):
         """Calibrate splay position (maximum extension)"""
@@ -100,33 +100,33 @@ class Hand:
         self.calibrated = True
         print("Hand calibration complete")
         
-    def _palmMadgwick(self, palmRaw):
-        """Apply Madgwick filter to palm data - FIXED VERSION"""
-        acc = palmRaw[0:3]    # ax, ay, az
-        gyr = palmRaw[3:6]    # gx, gy, gz
-        mag = palmRaw[6:9]    # mx, my, mz
+    # def _palmMadgwick(self, palmRaw):
+    #     """Apply Madgwick filter to palm data - FIXED VERSION"""
+    #     acc = palmRaw[0:3]    # ax, ay, az
+    #     gyr = palmRaw[3:6]    # gx, gy, gz
+    #     mag = palmRaw[6:9]    # mx, my, mz
 
-        if not self.calibrated:
-            self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-        else:
-            # Use IMU mode (no magnetometer) to avoid magnetic interference issues
-            self.palmQuat = self.madgwickPalm.updateMARG(self.palmQuat, gyr, acc, mag)
+    #     if not self.calibrated:
+    #         self.palmQuat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    #     else:
+    #         # Use IMU mode (no magnetometer) to avoid magnetic interference issues
+    #         self.palmQuat = self.madgwickPalm.updateMARG(self.palmQuat, gyr, acc, mag)
 
-    def _fingerMadgwick(self, fingersRaw):
-        """Apply Madgwick filter to finger data - FIXED VERSION"""
-        fingersRaw = np.array(fingersRaw)  # shape (5,6)
-        accs = fingersRaw[:, 0:3]
-        gyros = fingersRaw[:, 3:6]
+    # def _fingerMadgwick(self, fingersRaw):
+    #     """Apply Madgwick filter to finger data - FIXED VERSION"""
+    #     fingersRaw = np.array(fingersRaw)  # shape (5,6)
+    #     accs = fingersRaw[:, 0:3]
+    #     gyros = fingersRaw[:, 3:6]
 
-        # FIX: Always update finger Madgwick, not just when calibrated
-        for i in range(5):
-            self.fingerQuats[i] = self.madgwickFingers[i].updateIMU(
-                self.fingerQuats[i], gyros[i], accs[i]
-            )
+    #     # FIX: Always update finger Madgwick, not just when calibrated
+    #     for i in range(5):
+    #         self.fingerQuats[i] = self.madgwickFingers[i].updateIMU(
+    #             self.fingerQuats[i], gyros[i], accs[i]
+    #         )
         
-        # Only apply relative transformation when calibrated
-        if self.calibrated:
-            self._updateFingersRelative()
+    #     # Only apply relative transformation when calibrated
+    #     if self.calibrated:
+    #         self._updateFingersRelative()
 
     def _updateFingersRelative(self):
         """Update finger quaternions relative to palm - FIXED VERSION"""
@@ -134,16 +134,16 @@ class Hand:
         # The relative transformation should only be applied when needed for Euler conversion
         
         # Just update the quaternions, keep Rotation objects as absolute
-        self.palmRot = R.from_quat(self.palmQuat)
+        self.palmRot = R.from_quat(self.quats[0])
         
         for i in range(5):
-            self.fingerRots[i] = R.from_quat(self.fingerQuats[i])
+            self.fingerRots[i] = R.from_quat(self.quats[i+1])
 
     def _madgToEuler(self):
         """Convert to Euler angles with proper relative transformation - FIXED VERSION"""
         try:
             # Update palm rotation
-            self.palmRot = R.from_quat(self.palmQuat)
+            self.palmRot = R.from_quat(self.quats[0])
             
             # Get palm Euler angles (absolute)
             self.euler[0] = self.palmRot.as_euler('ZYX', degrees=True)
@@ -153,7 +153,7 @@ class Hand:
             
             for i in range(5):
                 # Update finger rotation (absolute)
-                self.fingerRots[i] = R.from_quat(self.fingerQuats[i])
+                self.fingerRots[i] = R.from_quat(self.quats[i+1])
                 
                 # Calculate relative rotation for Euler conversion
                 relative_rot = palm_inv * self.fingerRots[i]
@@ -178,14 +178,13 @@ class Hand:
 
     def _unwrapPacket(self, vals):
         """Unwrap incoming data packets into palm and finger data"""
-        P = np.array(vals[0:9])     # Palm: [ax, ay, az, gx, gy, gz, mx, my, mz]
-        F1 = np.array(vals[9:15])   # F1: [ax, ay, az, gx, gy, gz]
-        F2 = np.array(vals[15:21])  # F2: [ax, ay, az, gx, gy, gz]
-        F3 = np.array(vals[21:27])  # F3: [ax, ay, az, gx, gy, gz]
-        F4 = np.array(vals[27:33])  # F4: [ax, ay, az, gx, gy, gz]
-        F5 = np.array(vals[33:39])  # F5: [ax, ay, az, gx, gy, gz]
-
-        return P, np.array([F1, F2, F3, F4, F5])
+        self.quats[0] = np.array(vals[0:4])     # Palm: [w1, q1, q2, q3]
+        self.quats[1] = np.array(vals[4:8])     # F1:   [w1, q1, q2, q3]
+        self.quats[2] = np.array(vals[8:12])    # F2:   [w1, q1, q2, q3]
+        self.quats[3] = np.array(vals[12:16])   # F3:   [w1, q1, q2, q3]
+        self.quats[4] = np.array(vals[16:20])   # F4:   [w1, q1, q2, q3]
+        self.quats[5] = np.array(vals[20:24])   # F5:   [w1, q1, q2, q3]
+        # return P, np.array([F1, F2, F3, F4, F5])
     
     def _processPacket(self, frame):
         """Process incoming data packets with validation"""
@@ -193,24 +192,29 @@ class Hand:
             # print(f"RAW FRAME LENGTH: {len(frame)}")  # DEBUG
             # print(f"RAW FRAME FIRST 10: {frame[:10]}")  # DEBUG
             
-            P, fingers = self._unwrapPacket(frame)
+            self._unwrapPacket(frame)
             
             # DEBUG: Print raw sensor values
             # print(f"PALM ACC: {P[0:3]} GYR: {P[3:6]}") 
             # print(f"F1 ACC: {fingers[0][0:3]} GYR: {fingers[0][3:6]}")
             
             # Validate data isn't all zeros or NaN
-            if np.any(np.isnan(P)) or np.all(P == 0):
+            if np.any(np.isnan(self.quats[0])) or np.all(self.quats[0] == 0):
                 print("WARNING: Invalid palm data")
                 return
                 
-            self._palmMadgwick(P)
-            self._fingerMadgwick(fingers)
+
+            if self.calibrated:
+                self._updateFingersRelative()
             
             # DEBUG: Print quaternions after update
             # print(f"Palm Quat: {self.palmQuat}")
             # print(f"F1 Quat: {self.fingerQuats[0]}")
-            
+            # print(f"F2 Quat: {self.fingerQuats[1]}")
+            # print(f"F3 Quat: {self.fingerQuats[2]}")
+            # print(f"F4 Quat: {self.fingerQuats[3]}")
+            # print(f"F5 Quat: {self.fingerQuats[4]}")
+
         except Exception as e:
             print(f"Error processing packet: {e}")
 
@@ -282,7 +286,7 @@ class Hand:
             pitch_rad = np.radians(finger_pitch)
             
             # Map pitch to joint angles (adjust these values based on your sensor orientation)
-            if finger_name == "F1":  # Thumb - different mapping
+            if finger_name == "F5":  # Thumb - different mapping
                 # Thumb uses different joints: rotation, proximal, distal
                 joint_angles[joints[0]] = np.clip(pitch_rad * 0.5, -1.0, 1.0)   # rotation
                 joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])  # proximal
@@ -342,13 +346,13 @@ class Hand:
     def getQuats(self):
         """Get current quaternions"""           
         return {
-            "Palm": self.palmQuat,
+            "Palm": self.quats[0],
             "Fingers": {
-                "F1": self.fingerQuats[0],
-                "F2": self.fingerQuats[1],
-                "F3": self.fingerQuats[2],
-                "F4": self.fingerQuats[3],
-                "F5": self.fingerQuats[4],
+                "F1": self.quats[1],
+                "F2": self.quats[2],
+                "F3": self.quats[3],
+                "F4": self.quats[4],
+                "F5": self.quats[5],
             } 
         }
 

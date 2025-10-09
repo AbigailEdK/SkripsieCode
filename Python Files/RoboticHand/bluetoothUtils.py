@@ -2,15 +2,30 @@
 import asyncio
 from bleak import BleakClient, BleakScanner
 import threading
+import struct
+from collections import deque
+
+hand_frame_queue = deque()
 
 DEVICE_NAME = "ESP32S3_BLE"
 CHARACTERISTIC_UUID = "abcd1234-5678-90ab-cdef-1234567890ab"
 WRITE_CHAR_UUID = "abcd5678-1234-90ab-cdef-1234567890ab"
 
-hand_frame_lock = threading.Lock()
-hand_frame_buffer = []
+# Updated for 12 values per packet (not 24)
+CHUNK_SIZE = 12  # Now 12 values per packet (half of original)
+BYTES_PER_VALUE = 2
+CHUNK_BYTES = CHUNK_SIZE * BYTES_PER_VALUE  # 24 bytes per packet
 
-full_frame_length = 9 + 6*5
+# For reassembling two packets into one frame
+hand_frame_buffer = []
+expected_packets_per_frame = 2  # We expect 2 packets of 12 values to make 24 total values
+
+hand_frame_lock = threading.Lock()
+full_frame_length = 24
+
+# Statistics for debugging
+packet_count = 0
+
 
 # Global client for persistent connection
 ble_client = None
@@ -19,11 +34,14 @@ def handle_notification(sender, data: bytes):
     """BLE callback: decode data and append to buffer."""
     global hand_frame_buffer
     try:
-        s = data.decode('utf-8').strip()
-        floats = [float(x) for x in s.split(',') if x]
-
+        values = struct.unpack('<' + 'h'*CHUNK_SIZE, data)
+        quats = [v / 32767.0 for v in values]
+        global packet_count
+        packet_count += 1
+        print(f"Packet {packet_count}: {quats}\n")
+        
         with hand_frame_lock:
-            hand_frame_buffer.extend(floats)
+            hand_frame_buffer.extend(quats)
     except Exception as e:
         print("Error decoding notification:", e)
 
