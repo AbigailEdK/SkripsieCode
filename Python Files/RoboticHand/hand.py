@@ -80,8 +80,9 @@ class Hand:
         self.SplayPosEuler = self._average_to_euler(splaySamples)
         self.FistPosEuler = self._average_to_euler(fistSamples)
         self.calibrated = True
+        
         if self.debug:
-            print("✅ Hand calibration complete.")
+            print("Hand calibration complete.")
 
     def _average_to_euler(self, samples):
         """Convert averaged frame samples to Euler angles."""
@@ -97,7 +98,7 @@ class Hand:
         try:
             P, fingers = self._unwrap_packet(frame)
             if np.any(np.isnan(P)) or np.all(P == 0):
-                if self.debug: print("⚠️ Invalid palm data")
+                if self.debug: print("Invalid palm data")
                 return
 
             self._update_madgwick(P, fingers)
@@ -106,22 +107,37 @@ class Hand:
             if self.debug: print(f"Error processing packet: {e}")
 
     def _unwrap_packet(self, vals):
-        """Split a single flattened data frame into palm and 5 finger arrays."""
+        """
+        Split a single flattened data frame into palm and 5 finger arrays.
+        ------------------------------------------------------------------
+        P = [ax, ay, az, gx, gy, gz, mx, my, mz]  # Palm
+        fingers = [
+            [ax, ay, az, gx, gy, gz],  # F1 (pinkie)
+            [ax, ay, az, gx, gy, gz],  # F2 (ring)
+            [ax, ay, az, gx, gy, gz],  # F3 (middle)
+            [ax, ay, az, gx, gy, gz],  # F4 (index)
+            [ax, ay, az, gx, gy, gz],  # F5 (thumb)
+        ]
+        """
+
         vals = np.array(vals)
         P = vals[0:9]
         fingers = vals[9:].reshape(5, 6)
+
         return P, fingers
 
     def _update_madgwick(self, palmRaw, fingersRaw):
         # --- Freeze if motion is tiny ---
-        gyr_norm = np.linalg.norm(palmRaw[3:6])
-        acc_norm = np.linalg.norm(palmRaw[:3])
+        gyr_norm = np.linalg.norm(palmRaw[3:6]) # overall rate of rotation of the palm.
+        acc_norm = np.linalg.norm(palmRaw[:3])  #  overall strength of acceleration on the palm.
+
         if gyr_norm < 0.05 and abs(acc_norm-1.0) < 0.05:
             # Skip update for very small motion
             return
 
         # --- Update palm ---
         acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
+        # --- Skip Mag update if mag data suspicious ---
         if np.linalg.norm(mag) < 0.1 or np.linalg.norm(mag) > 2:
             self.palmQuat = self.madgwickPalm.updateIMU(self.palmQuat, gyr, acc)
         else:
@@ -150,22 +166,7 @@ class Hand:
                 rel_rot = palm_inv * R.from_quat(self.fingerQuats[i])
                 eulers[i + 1] = rel_rot.as_euler('ZYX', degrees=True)
 
-            # --- smoothing & deadband ---
-            alpha = 0.2  # smoothing factor
-            deadband = 0.5  # degrees: changes smaller than this are ignored
-
-            for i in range(6):
-                if self.euler[i] is None:
-                    self.euler[i] = eulers[i]
-                else:
-                    # apply smoothing
-                    smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
-                    
-                    # apply deadband: ignore tiny changes
-                    delta = np.abs(smoothed - self.euler[i])
-                    smoothed[delta < deadband] = self.euler[i][delta < deadband]
-                    
-                    self.euler[i] = smoothed
+            self._smooth_euler(eulers)
 
         except Exception as e:
             if self.debug:
@@ -174,6 +175,23 @@ class Hand:
 
         return self.euler
 
+    def _smooth_euler(self, eulers, alpha=0.5):
+        # --- smoothing & deadband ---
+        alpha = 0.2  # smoothing factor -- higher = more smoothing; lower = more responsive
+        deadband = 0.5  # degrees: changes smaller than this are ignored
+
+        for i in range(6):
+            if self.euler[i] is None:
+                self.euler[i] = eulers[i]
+            else:
+                # apply smoothing (simple lowpass filter)
+                smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
+                
+                # apply deadband: ignore tiny changes
+                delta = np.abs(smoothed - self.euler[i])
+                smoothed[delta < deadband] = self.euler[i][delta < deadband]
+                
+                self.euler[i] = smoothed
 
 
     # -------------------------------------------------------
@@ -192,6 +210,8 @@ class Hand:
         if abs(palm_roll) < 2: palm_roll = 0
         if abs(palm_pitch) < 2: palm_pitch = 0
 
+        # Converts to radians, scales the motion (so the virtual palm moves less dramatically), 
+        # and clips it to ±1 radian range.
         joint_angles[39] = np.clip(np.radians(palm_roll) * 0.5, -1, 1)
         joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1, 1)
 
@@ -254,8 +274,8 @@ class Hand:
 
     def get_calibration_status(self):
         if not self.calibrated:
-            return "❌ Not calibrated"
-        msg = "✅ Calibration ranges:\n"
+            return "Not calibrated"
+        msg = "Calibration ranges:\n"
         for i, name in enumerate(["Palm"] + self.FINGER_NAMES):
             s, f = np.array(self.SplayPosEuler[i]), np.array(self.FistPosEuler[i])
             msg += f"{name}: Pitch range = {(s[1] - f[1]):.2f}°\n"

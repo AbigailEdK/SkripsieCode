@@ -43,8 +43,8 @@ from hand import Hand
 # -------------------------
 # PyBullet setup
 # -------------------------
-p.connect(p.GUI)
-p.setAdditionalSearchPath(pybullet_data.getDataPath())
+p.connect(p.GUI) # Open simulation with GUI
+p.setAdditionalSearchPath(pybullet_data.getDataPath()) # To load other files from pybullet_data
 
 urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
 urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
@@ -55,12 +55,12 @@ robot = p.loadURDF(urdf_path, useFixedBase=True)
 # -------------------------
 def set_hand_joint_angles(angles_dict):
     for joint_index, angle in angles_dict.items():
-        p.setJointMotorControl2(
+        p.setJointMotorControl2( # sends a command to the PyBullet motor at each joint:
             bodyUniqueId=robot,
-            jointIndex=joint_index,
-            controlMode=p.POSITION_CONTROL,
-            targetPosition=angle,
-            force=5.0
+            jointIndex=joint_index, 
+            controlMode=p.POSITION_CONTROL, # move the joint to a specific angle 
+            targetPosition=angle, # the desired rotation
+            force=5.0 # maximum torque the motor can apply to reach the target
         )
 
 # -------------------------
