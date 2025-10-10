@@ -46,9 +46,14 @@ from hand import Hand
 p.connect(p.GUI) # Open simulation with GUI
 p.setAdditionalSearchPath(pybullet_data.getDataPath()) # To load other files from pybullet_data
 
-urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
+# urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
+urdf_dir = r"/Users/abigail/Desktop/Skripsie Code/TestRig/Python/GeorgeControl"
 urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
 robot = p.loadURDF(urdf_path, useFixedBase=True)
+
+for i in range(p.getNumJoints(robot)):
+    info = p.getJointInfo(robot, i)
+    print(i, info[1].decode())  # prints index and joint name
 
 # -------------------------
 # Helper to send angles
@@ -72,7 +77,7 @@ async def main():
         return
 
     # 2. Create hand object
-    hand = Hand(200)
+    hand = Hand(100)
 
     # 3. Run calibration
     hand = await run_calibration(hand)

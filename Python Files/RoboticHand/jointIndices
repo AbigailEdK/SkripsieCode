@@ -1,0 +1,133 @@
+0 torso_stand_Rigid-1
+1 torso_stand_Rigid-2
+2 torso_stand_Rigid-3
+3 neck_cover_Rigid-4
+4 neck_cover_Rigid-5
+5 torso_stand_Rigid-6
+6 head_extrusion_bracket_Rigid-21
+7 head_rotation
+8 head_rotation_bracket_Rigid-23
+9 head_flexion
+10 head_flexion_bracket_Rigid-25
+11 torso_stand_Rigid-65
+12 left_shoulder_abduction
+13 left_shoulder_flexion
+14 left_arm_rotation
+15 left_elbow_flexion
+16 left_wrist_rotation
+17 left_wrist_flexion
+18 left_index_proximal
+19 left_index_inter
+20 left_index_distal
+21 left_middle_proximal
+22 left_middle_inter
+23 left_middle_distal
+24 left_ring_proximal
+25 left_ring_inter
+26 left_ring_distal
+27 left_pinky_proximal
+28 left_pinky_inter
+29 left_pinky_distal
+30 left_thumb_rotation
+31 left_thumb_proximal
+32 left_thumb_distal
+33 LEFT_TARGET_FRAME_JOINT
+34 torso_stand_Rigid-72
+35 right_shoulder_abduction
+36 right_shoulder_flexion
+37 right_arm_rotation
+38 right_elbow_flexion
+39 right_wrist_rotation
+40 right_wrist_flexion
+41 right_index_proximal
+42 right_index_inter
+43 right_index_distal
+44 right_middle_proximal
+45 right_middle_inter
+46 right_middle_distal
+47 right_ring_proximal
+48 right_ring_inter
+49 right_ring_distal
+50 right_pinky_proximal
+51 right_pinky_inter
+52 right_pinky_distal
+53 right_thumb_rotation
+54 right_thumb_proximal
+55 right_thumb_distal
+56 RIGHT_TARGET_FRAME_JOINT
+
+==== RIGHT HAND ====
+39 right_wrist_rotation
+40 right_wrist_flexion
+41 right_index_proximal
+42 right_index_inter
+43 right_index_distal
+44 right_middle_proximal
+45 right_middle_inter
+46 right_middle_distal
+47 right_ring_proximal
+48 right_ring_inter
+49 right_ring_distal
+50 right_pinky_proximal
+51 right_pinky_inter
+52 right_pinky_distal
+53 right_thumb_rotation
+54 right_thumb_proximal
+55 right_thumb_distal
+
+==== LEFT HAND ====
+16 left_wrist_rotation
+17 left_wrist_flexion
+18 left_index_proximal
+19 left_index_inter
+20 left_index_distal
+21 left_middle_proximal
+22 left_middle_inter
+23 left_middle_distal
+24 left_ring_proximal
+25 left_ring_inter
+26 left_ring_distal
+27 left_pinky_proximal
+28 left_pinky_inter
+29 left_pinky_distal
+30 left_thumb_rotation
+31 left_thumb_proximal
+32 left_thumb_distal
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+								 ____
+								|	 |
+								|	 |
+								|	 |			DISTAL
+								|	 |
+								|	 |
+								 ____
+								|	 |
+								|	 |
+								|	 |
+								|	 |			INTER
+								|	 |
+								|	 |
+								 ____
+								|	 |
+								|	 |
+								|	 |
+								|	 |			PROXIMAL
+								|	 |
+								|	 |
+								|	 |
+
+

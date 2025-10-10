@@ -18,27 +18,33 @@ class Hand:
 
         # === JOINT MAPPINGS ===
         self.right_hand_joints = {
+            # WRIST
             39: "right_wrist_rotation",
             40: "right_wrist_flexion",
-            41: "right_index_proximal",
+            # INDEX (F4)
             42: "right_index_inter",
             43: "right_index_distal",
+            41: "right_index_proximal",
+            # MIDDLE (F3)
             44: "right_middle_proximal",
             45: "right_middle_inter",
             46: "right_middle_distal",
+            # RING (F2)
             47: "right_ring_proximal",
             48: "right_ring_inter",
             49: "right_ring_distal",
+            # PINKIE (F1)
             50: "right_pinky_proximal",
             51: "right_pinky_inter",
             52: "right_pinky_distal",
+            # THUMB (F5)
             53: "right_thumb_rotation",
             54: "right_thumb_proximal",
-            55: "right_thumb_distal",
+            55: "right_thumb_distal"
         }
 
         self.finger_joint_mapping = {
-            "F5": [53, 54, 55], # Thumb
+            "F5": [53, 54, 55], # Thumb 
             "F4": [41, 42, 43], # Index
             "F3": [44, 45, 46], # Middle
             "F2": [47, 48, 49], # Ring
@@ -212,8 +218,8 @@ class Hand:
 
         # Converts to radians, scales the motion (so the virtual palm moves less dramatically), 
         # and clips it to ±1 radian range.
-        joint_angles[39] = np.clip(np.radians(palm_roll) * 0.5, -1, 1)
-        joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1, 1)
+        joint_angles[39] = np.clip(np.radians(palm_roll) * 0.5, -1, 1)    # 39: "right_wrist_rotation",
+        joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1, 1)   # 40: "right_wrist_flexion",
 
         for i, fname in enumerate(self.FINGER_NAMES):
             _, pitch, _ = euler_angles[i + 1]
@@ -226,7 +232,7 @@ class Hand:
             joints = self.finger_joint_mapping[fname]
             ranges = self.joint_ranges[fname]
 
-            if fname == "F1":  # Thumb mapping
+            if fname == "F5":  # Thumb mapping
                 joint_angles[joints[0]] = np.clip(pitch_rad * 0.5, -1, 1)
                 joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])
                 joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2])
