@@ -39,6 +39,7 @@ import pybullet_data
 import os
 from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
 from hand import Hand
+import numpy as np
 
 # -------------------------
 # PyBullet setup
@@ -51,9 +52,22 @@ urdf_dir = r"/Users/abigail/Desktop/Skripsie Code/TestRig/Python/GeorgeControl"
 urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
 robot = p.loadURDF(urdf_path, useFixedBase=True)
 
-for i in range(p.getNumJoints(robot)):
-    info = p.getJointInfo(robot, i)
-    print(i, info[1].decode())  # prints index and joint name
+# for i in range(p.getNumJoints(robot)):
+#     info = p.getJointInfo(robot, i)
+#     print(i, info[1].decode())  # prints index and joint name
+
+# for i in range(p.getNumJoints(robot)):
+#     info = p.getJointInfo(robot, i)
+#     joint_name = info[1].decode()
+#     parent_frame_pos = info[14]  # parent frame position
+#     parent_frame_orn = info[15]  # parent frame orientation (quaternion)
+#     print(f"Joint {i}: {joint_name}, parent_frame_pos={parent_frame_pos}, parent_frame_orn={parent_frame_orn}")
+
+# for i in range(p.getNumJoints(robot)):
+#     pos, orn = p.getLinkState(robot, i)[4:6]
+#     p.addUserDebugLine(pos, pos + np.array([0.05,0,0]), [1,0,0], 2)
+#     p.addUserDebugLine(pos, pos + np.array([0,0.05,0]), [0,1,0], 2)
+#     p.addUserDebugLine(pos, pos + np.array([0,0,0.05]), [0,0,1], 2)
 
 # -------------------------
 # Helper to send angles
