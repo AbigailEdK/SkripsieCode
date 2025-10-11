@@ -22,9 +22,9 @@ class Hand:
             39: "right_wrist_rotation",
             40: "right_wrist_flexion",
             # INDEX (F4)
+            41: "right_index_proximal",
             42: "right_index_inter",
             43: "right_index_distal",
-            41: "right_index_proximal",
             # MIDDLE (F3)
             44: "right_middle_proximal",
             45: "right_middle_inter",
@@ -44,20 +44,20 @@ class Hand:
         }
 
         self.finger_joint_mapping = {
-            "F5": [53, 54, 55], # Thumb 
-            "F4": [41, 42, 43], # Index
-            "F3": [44, 45, 46], # Middle
-            "F2": [47, 48, 49], # Ring
-            "F1": [50, 51, 52]  # Pinkie
+            "F1": [50, 51, 52],  # Pinkie
+            "F2": [47, 48, 49],  # Ring
+            "F3": [44, 45, 46],  # Middle
+            "F4": [41, 42, 43],  # Index
+            "F5": [53, 54, 55]   # Thumb 
         }
 
         # === JOINT RANGES ===
         self.joint_ranges = {
-            "F5": [1.0, 1.2, 0.8],
-            "F4": [1.5, 1.0, 0.6],
-            "F3": [1.5, 1.0, 0.6],
+            "F1": [1.2, 0.8, 0.5],
             "F2": [1.5, 1.0, 0.6],
-            "F1": [1.2, 0.8, 0.5]
+            "F3": [1.5, 1.0, 0.6],
+            "F4": [1.5, 1.0, 0.6],
+            "F5": [1.0, 1.2, 0.8]
         }
 
         # === SCALING ===
@@ -229,20 +229,25 @@ class Hand:
             if abs(pitch_rad) < 0.03:  # ~2 degrees
                 pitch_rad = 0
 
-            joints = self.finger_joint_mapping[fname]
-            ranges = self.joint_ranges[fname]
+            joints = self.finger_joint_mapping[fname]   # e.g. [41, 42, 43] for index
+            ranges = self.joint_ranges[fname]           # e.g. [1.5, 1.0, 0.6] for index
 
             if fname == "F5":  # Thumb mapping
-                joint_angles[joints[0]] = np.clip(pitch_rad * 0.5, -1, 1)
-                joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])
-                joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2])
+                joint_angles[joints[0]] = np.clip(pitch_rad * 0.5, -1, 1) 
+                joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1]) 
+                joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2]) 
             else:
                 flexion = np.clip(-pitch_rad * 2.0, 0, 1)
-                joint_angles[joints[0]] = flexion * ranges[0]
+                joint_angles[joints[0]] = flexion * ranges[0]  
                 joint_angles[joints[1]] = flexion * ranges[1]
                 joint_angles[joints[2]] = flexion * ranges[2]
 
-        return joint_angles
+        palm_angles = {39: joint_angles[39], 40: joint_angles[40]}
+        # print(palm_angles)
+        print(self.palmQuat)
+
+        # return joint_angles
+        return palm_angles  # Return only palm angles
 
     def _fallback_joint_mapping(self, eulers):
         """Simple fallback when calibration data not available."""
