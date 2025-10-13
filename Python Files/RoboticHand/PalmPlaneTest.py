@@ -4,7 +4,7 @@ import time
 import numpy as np
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
-from bluetoothUtils import connect_ble, get_full_hand_frame_async, send_command
+from bluetoothUtils import connect_ble, get_full_hand_frame_async, send_command, disconnect_ble
 from hand import Hand
 from scipy.spatial.transform import Rotation as R
 from matplotlib.animation import FuncAnimation
@@ -43,7 +43,7 @@ def ble_thread():
                 if frame is not None:
                     # Update hand
                     hand._process_packet(frame)
-                    euler = R.from_quat(hand.palmQuat).as_euler('xyz', degrees=False)
+                    euler = R.from_quat(hand.palmQuat_CalibratedFrame).as_euler('xyz', degrees=False)
                     with euler_lock:
                         latest_euler = euler.copy()
                 await asyncio.sleep(0.001)
