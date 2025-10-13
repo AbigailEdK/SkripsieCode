@@ -31,6 +31,7 @@
 
 # ------ Import libraries ------ 
 
+import sys
 from handPipeline import run_calibration
 import asyncio
 import time
@@ -40,6 +41,7 @@ import os
 from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
 from hand import Hand
 import numpy as np
+import select
 
 # -------------------------
 # PyBullet setup
@@ -109,6 +111,13 @@ async def main():
                 set_hand_joint_angles(joint_angles)
 
             p.stepSimulation()
+
+            # # Inside your while loop
+            # if sys.stdin in select.select([sys.stdin], [], [], 0)[0]:
+            #     _ = sys.stdin.readline()  # consume Enter press
+            #     print("Re-anchoring splay...")
+            #     hand.reanchor_splay()
+
             await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
 
     except KeyboardInterrupt:

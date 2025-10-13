@@ -133,6 +133,29 @@ class Hand:
         self._process_packet(averaged)
 
         return self._madg_to_euler()
+    
+    def reanchor_splay(self):
+        """
+        Reset the calibrated hand position (splay) to the current palm
+        and finger orientations. Useful for correcting drift or resetting
+        the hand to a flat position.
+        """
+        # Reset calibrated palm quaternion
+        self.palmQuat_Calibrated = self.palmQuat_WorldFrame.copy()
+        self.palmQuat_Calibrated_RotObj = R.from_quat(self.palmQuat_Calibrated)
+        self.palmQuat_Calibrated_RotObj_inv = self.palmQuat_Calibrated_RotObj.inv()
+
+        # Reset calibrated finger quaternions
+        self.fingerQuats_Calibrated = [q.copy() for q in self.fingerQuats_WorldFrame]
+        self.fingerQuats_Calibrated_RotObj = [R.from_quat(q) for q in self.fingerQuats_Calibrated]
+        self.fingerQuats_Calibrated_RotObj_inv = [r.inv() for r in self.fingerQuats_Calibrated_RotObj]
+
+        # Mark as calibrated
+        self.calibrated = True
+
+        if self.debug:
+            print("Splay re-anchored: calibrated hand position reset.")
+
 
     # -------------------------------------------------------
     # --- SENSOR PROCESSING ---
@@ -332,15 +355,15 @@ class Hand:
                 joint_angles[joints[1]] = flexion * ranges[1]
                 joint_angles[joints[2]] = flexion * ranges[2]
 
-        # ------------------------
-        # Temporal smoothing step
-        # ------------------------
-        if not hasattr(self, 'prev_joint_angles'):
-            self.prev_joint_angles = joint_angles.copy()
-        else:
-            for j in joint_angles:
-                joint_angles[j] = 0.3 * joint_angles[j] + 0.7 * self.prev_joint_angles.get(j, joint_angles[j])
-            self.prev_joint_angles = joint_angles.copy()
+        # # ------------------------
+        # # Temporal smoothing step
+        # # ------------------------
+        # if not hasattr(self, 'prev_joint_angles'):
+        #     self.prev_joint_angles = joint_angles.copy()
+        # else:
+        #     for j in joint_angles:
+        #         joint_angles[j] = 0.3 * joint_angles[j] + 0.7 * self.prev_joint_angles.get(j, joint_angles[j])
+        #     self.prev_joint_angles = joint_angles.copy()
 
         # ------------------------
         # Return only the requested finger, or palm if None
@@ -350,15 +373,22 @@ class Hand:
         # finger = "F3"  # Middle
         # finger = "F4"  # Index
         # finger = "F5"  # Thumb
-        finger = None  # Palm
+        # finger = None  # Palm
 
-        if finger is None:
-            return {39: joint_angles[39], 40: joint_angles[40]}  # palm
-        elif finger in self.FINGER_NAMES:
-            finger_joints = self.finger_joint_mapping[finger]
-            return {k: joint_angles[k] for k in finger_joints}
-        else:
-            raise ValueError(f"Unknown finger '{finger}'. Choose from {self.FINGER_NAMES}.")
+        # if finger is None:
+        #     # Return only the palm
+        #     return {39: joint_angles[39], 40: joint_angles[40]}
+        # elif finger in self.FINGER_NAMES:
+        #     # Return both palm + selected finger
+        #     finger_joints = self.finger_joint_mapping[finger]
+        #     result = {39: joint_angles[39], 40: joint_angles[40]}  # include palm
+        #     result.update({k: joint_angles[k] for k in finger_joints})
+        #     return result
+        # else:
+        #     raise ValueError(f"Unknown finger '{finger}'. Choose from {self.FINGER_NAMES}.")
+
+        return joint_angles
+
 
     def _fallback_joint_mapping(self, eulers):
         """Simple fallback when calibration data not available."""
