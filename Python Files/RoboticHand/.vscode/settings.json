@@ -1,2 +1,151 @@
 {
+    "workbench.colorTheme": "Default Dark+",
+    "diffEditor.wordWrap": "on",
+    "editor.wordWrap": "on",
+    "git.enableSmartCommit": true,
+    "editor.formatOnPaste": true,
+    "editor.formatOnSave": true,
+    "editor.formatOnType": true,
+    "latex-workshop.formatting.latex": "latexindent",
+    "git.confirmSync": false,
+    "files.autoSave": "afterDelay",
+    "editor.autoClosingQuotes": "always",
+    "cSpell.userWords": [
+        "AHRS",
+        "baudrate",
+        "CALIB",
+        "deadband",
+        "eulers",
+        "Initialise",
+        "initialised",
+        "linalg",
+        "lowpass",
+        "madg",
+        "Madgwick",
+        "mkboth",
+        "ndarray",
+        "ndarrays",
+        "nparray",
+        "println",
+        "pybullet",
+        "Quats",
+        "reanchor",
+        "recip",
+        "Skripsie",
+        "urdf"
+    ],
+    "git.openRepositoryInParentFolders": "always",
+    "latex-workshop.latex.tools": [
+        {
+            "name": "pdflatex",
+            "command": "/Library/TeX/texbin/pdflatex",
+            "args": [
+                "-synctex=1",
+                "-interaction=nonstopmode",
+                "-file-line-error",
+                "%DOC%"
+            ]
+        }
+    ],
+    "terminal.integrated.inheritEnv": false,
+    "editor.minimap.enabled": false,
+    "[python]": {
+        "diffEditor.ignoreTrimWhitespace": false,
+        "editor.defaultColorDecorators": "never",
+        "editor.formatOnType": true,
+        "editor.wordBasedSuggestions": "off"
+    },
+    "workbench.iconTheme": "Monokai Pro (Filter Machine) Icons",
+    "better-comments.tags": [
+        {
+            "tag": "!",
+            "color": "#FF2D00",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // ! Important
+        },
+        {
+            "tag": "?",
+            "color": "#3498DB",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // ? Question
+        },
+        {
+            "tag": "//",
+            "color": "#474747",
+            "strikethrough": true,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // // Done
+        },
+        {
+            "tag": "todo",
+            "color": "#FF8C00",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // todo: Todo
+        },
+        {
+            "tag": "*",
+            "color": "#0ffc03",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // * Highlight
+        },
+        {
+            "tag": "-",
+            "color": "#e04869",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // - Highlight
+        },
+        {
+            "tag": ">",
+            "color": "#07f2db",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // > Highlight
+        },
+        {
+            "tag": "=",
+            "color": "#ebe30e",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // = Highlight
+        },
+        {
+            "tag": "|",
+            "color": "#48750d",
+            "strikethrough": false,
+            "underline": false,
+            "backgroundColor": "transparent",
+            "bold": false,
+            "italic": false
+            // + Highlight
+        }
+    ]
 }
