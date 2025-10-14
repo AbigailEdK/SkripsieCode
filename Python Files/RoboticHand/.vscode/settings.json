@@ -6,48 +6,10 @@
     "editor.formatOnPaste": true,
     "editor.formatOnSave": true,
     "editor.formatOnType": true,
-    "latex-workshop.formatting.latex": "latexindent",
     "git.confirmSync": false,
     "files.autoSave": "afterDelay",
     "editor.autoClosingQuotes": "always",
-    "cSpell.userWords": [
-        "AHRS",
-        "baudrate",
-        "CALIB",
-        "deadband",
-        "eulers",
-        "Initialise",
-        "initialised",
-        "linalg",
-        "lowpass",
-        "madg",
-        "Madgwick",
-        "mkboth",
-        "ndarray",
-        "ndarrays",
-        "nparray",
-        "println",
-        "pybullet",
-        "Quats",
-        "reanchor",
-        "recip",
-        "Skripsie",
-        "urdf"
-    ],
     "git.openRepositoryInParentFolders": "always",
-    "latex-workshop.latex.tools": [
-        {
-            "name": "pdflatex",
-            "command": "/Library/TeX/texbin/pdflatex",
-            "args": [
-                "-synctex=1",
-                "-interaction=nonstopmode",
-                "-file-line-error",
-                "%DOC%"
-            ]
-        }
-    ],
-    "terminal.integrated.inheritEnv": false,
     "editor.minimap.enabled": false,
     "[python]": {
         "diffEditor.ignoreTrimWhitespace": false,
