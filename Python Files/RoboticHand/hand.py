@@ -12,7 +12,7 @@ class Hand:
     FINGER_NAMES = ["F1", "F2", "F3", "F4", "F5"]
     FINGER_TO_NAME = {"F1": "pinkie", "F2": "ring", "F3": "middle", "F4": "index", "F5": "thumb"}
 
-    def __init__(self, sample_rate: float, debug: bool = False):
+    def __init__(self, sample_rate: float, debug: bool = True):
         self.debug = debug
         self.sample_rate = sample_rate
 
@@ -253,9 +253,10 @@ class Hand:
     #  * Decompose R_rel into twist about axis_local and swing (the rest of the rotation).
     #  * Return twist angle in radians. 
     def _twist_angle(self, quat, axis, epsilon=1e-6):
-        q = R.from_quat(quat) # [w, x, y, z]
-        v = q[1:4] # [x, y, z]
-        w = q[0]   # w
+        q = np.array(quat, dtype=np.float64)
+        w, x, y, z = q
+        v = np.array([x, y, z]) 
+        w = np.clip(w, -1.0, 1.0)  # Ensure w is within valid range for acos
 
         # > Vector part parallel to axis of rotation
         v_parallel = axis * np.dot(v, axis)
@@ -340,7 +341,7 @@ class Hand:
                 
                 # > Calibrated palm and finger orientations (recorded at calibration time)
                 palm_rot_calib = R.from_quat(self.palmQuat_Calibrated)
-                finger_rot_calib = R.from_quat(self.fingerQuats_Calibrated[i])
+                finger_rot_calib = R.from_quat(self.fingerQuats_Calibrated_Splay[i])
                 
                 # > Transform current finger orientation into calibrated palm frame
                 # > Step 1: express current finger orientation relative to current palm
@@ -411,16 +412,9 @@ class Hand:
     # -------------------------------------------------------
 
     def _palm_to_joint_angles(self):
-        
-
-    def frame_to_joint_angles(self, frame):
-        self._process_packet(frame)
         euler_angles = self._madg_to_euler()
-
-        if not self.calibrated:
-            return self._fallback_joint_mapping(euler_angles)
-
         joint_angles = {}
+
         palm_roll, palm_yaw, palm_pitch = euler_angles[0]
         if abs(palm_roll) < 2: palm_roll = 0
         if abs(palm_pitch) < 2: palm_pitch = 0
@@ -428,29 +422,60 @@ class Hand:
         joint_angles[39] = np.clip(-np.radians(palm_roll) * 0.5, -1, 1) # wrist rotation
         joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1, 1)   # wrist flexion
 
+        return joint_angles
+
+    def _finger_to_joint_angles(self):
+        joint_angles = {}
+        
         for i, fname in enumerate(self.FINGER_NAMES):
-            _, _, pitch = euler_angles[i + 1]
-            pitch_rad = np.radians(pitch)
-            if abs(pitch_rad) < 0.03: pitch_rad = 0
+            q_curr = self.fingerQuats_CalibratedFrame[i]
+            axis = self.finger_twist_axes[i]
+            max_angle = self.finger_max_angles[i]
+
+            if axis is None or max_angle < 1e-3:
+                # Calibration failed for this finger
+                continue
+
+            # > Compute relative rotation from splay position
+            R_rel = self._rel_rotation(self.fingerQuats_Calibrated_Splay[i], q_curr)
+
+            # > Compute twist angle about the known axis
+            twist_angle = self._twist_angle(R_rel, axis)  # radians
+
+            # > Normalize and scale to [0, 1] based on max angle
+            flexion = np.clip(twist_angle / max_angle, 0, 1)
 
             joints = self.finger_joint_mapping[fname]
             ranges = self.joint_ranges[fname]
 
             if fname == "F5":
                 # > Nonlinear scaling for thumb rotation
-                thumb_flex = np.clip(np.sign(pitch_rad) * (abs(pitch_rad) ** 1.3) * 2.0, -1, 1)
+                thumb_flex = np.clip(np.sign(twist_angle) * (abs(twist_angle) ** 1.3) * 2.0, -1, 1)
                 joint_angles[joints[0]] = thumb_flex
 
                 # > Optional: you can still scale the other two thumb joints linearly or adjust as needed
-                joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])
-                joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2])
+                joint_angles[joints[1]] = np.clip(-flexion * ranges[1], 0, ranges[1])
+                joint_angles[joints[2]] = np.clip(-flexion * ranges[2], 0, ranges[2])
             else:
-                flexion = np.clip(pitch_rad * 2.0, 0, 1)
-                joint_angles[joints[0]] = flexion * ranges[0]
-                joint_angles[joints[1]] = flexion * ranges[1]
-                joint_angles[joints[2]] = flexion * ranges[2]
+                joint_angles[joints[0]] = flexion * ranges[0] # proximal flexion
+                joint_angles[joints[1]] = flexion * ranges[1] # inter flexion
+                joint_angles[joints[2]] = flexion * ranges[2] # distal flexion
 
+        return joint_angles
+
+    def frame_to_joint_angles(self, frame):
+        self._process_packet(frame)
+        joint_angles = {}
         
+        if not self.calibrated:
+            return self._fallback_joint_mapping()
+        
+        palm_joint_angles = self._palm_to_joint_angles()
+        finger_joint_angles = self._finger_to_joint_angles()
+
+        joint_angles.update(palm_joint_angles)
+        joint_angles.update(finger_joint_angles)
+
         # > Temporal smoothing step
         if not hasattr(self, 'prev_joint_angles'):
             self.prev_joint_angles = joint_angles.copy()
@@ -466,19 +491,22 @@ class Hand:
         # finger = "F3"  # Middle
         # finger = "F4"  # Index
         # finger = "F5"  # Thumb
-        finger = None  # Palm
+        # finger = None  # Palm
 
-        if finger is None:
-            return {39: joint_angles[39], 40: joint_angles[40]}  # palm
-        elif finger in self.FINGER_NAMES:
-            finger_joints = self.finger_joint_mapping[finger]
-            return {k: joint_angles[k] for k in finger_joints}
-        else:
-            raise ValueError(f"Unknown finger '{finger}'. Choose from {self.FINGER_NAMES}.")
+        # if finger is None:
+        #     return {39: joint_angles[39], 40: joint_angles[40]}  # palm
+        # elif finger in self.FINGER_NAMES:
+        #     finger_joints = self.finger_joint_mapping[finger]
+        #     return {k: joint_angles[k] for k in finger_joints}
+        # else:
+        #     raise ValueError(f"Unknown finger '{finger}'. Choose from {self.FINGER_NAMES}.")
 
-    def _fallback_joint_mapping(self, eulers):
+        return joint_angles
+
+    def _fallback_joint_mapping(self):
         """Simple fallback when calibration data not available."""
         joints = {}
+        eulers = self._madg_to_euler()
         palm_roll, palm_pitch, _ = eulers[0]
         joints[39] = np.clip(palm_roll * self.wrist_scale, -1, 1)
         joints[40] = np.clip(palm_pitch * self.wrist_scale, -1, 1)
