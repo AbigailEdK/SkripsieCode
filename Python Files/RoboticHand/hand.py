@@ -71,7 +71,7 @@ class Hand:
         # === STATE VARIABLES ===
         self.euler = [np.zeros(3)] * 6
 
-        # Anchor quaternion from calibration (Does not change after calibration)
+        # > Anchor quaternions from calibration (Does not change after calibration)
         self.palmQuat_Calibrated = np.array([1, 0, 0, 0], dtype=np.float64)
         self.palmQuat_Calibrated_RotObj = R.from_quat(self.palmQuat_Calibrated)
         self.palmQuat_Calibrated_RotObj_inv = self.palmQuat_Calibrated_RotObj.inv()
@@ -80,47 +80,64 @@ class Hand:
         self.fingerQuats_Calibrated_RotObj = [R.from_quat(q) for q in self.fingerQuats_Calibrated]
         self.fingerQuats_Calibrated_RotObj_inv = [r.inv() for r in self.fingerQuats_Calibrated_RotObj]
 
-        # Current incoming palm quaternion
+        self.fingerQuats_Calibrated_Fist = [np.array([1, 0, 0, 0], dtype=np.float64) for _ in range(5)]
+        self.fingerQuats_Calibrated_Fist_RotObj = [R.from_quat(q) for q in self.fingerQuats_Calibrated_Fist]
+        self.fingerQuats_Calibrated_Fist_RotObj_inv = [r.inv() for r in self.fingerQuats_Calibrated_Fist_RotObj]
+
+        # > Current incoming palm quaternion
         self.palmQuat_WorldFrame = np.array([1, 0, 0, 0], dtype=np.float64)
 
-        # Updated current palm quaternion into calibrated frame
+        # > Updated current palm quaternion into calibrated frame
         self.palmQuat_CalibratedFrame = np.array([1, 0, 0, 0], dtype=np.float64)
         self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame)
         self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
 
-        # Current incoming finger quaternions
+        # > Current incoming finger quaternions
         self.fingerQuats_WorldFrame = [np.array([1, 0, 0, 0], dtype=np.float64) for _ in range(5)]
         
-        # Updated current finger quaternions into calibrated frame
+        # > Updated current finger quaternions into calibrated frame
         self.fingerQuats_CalibratedFrame = [np.array([1, 0, 0, 0], dtype=np.float64) for _ in range(5)]
         self.fingerQuats_CalibratedFrame_RotObj = [R.from_quat(q) for q in self.fingerQuats_CalibratedFrame]
         self.fingerQuats_CalibratedFrame_RotObj_inv = [r.inv() for r in self.fingerQuats_CalibratedFrame_RotObj]    
-
-
+        
         # === CALIBRATION ===
         self.SplayPosEuler = [None] * 6
         self.FistPosEuler = [None] * 6
         self.calibrated = False
 
+        self.finger_twist_axes = [None] * 5 # axis of rotation for each finger in world frame
+        self.finger_max_angles = [0] * 5    # maximum rotation angle for each finger in radians
+
     # -------------------------------------------------------
-    # --- CALIBRATION ---
+    # --------------------- CALIBRATION ---------------------
     # -------------------------------------------------------
     def calibrate(self, splaySamples, fistSamples):
         """Calibrate splay and fist positions."""
+        
+        # > Calculate splay positon quaternions
         self.SplayPosEuler = self._average_to_euler(splaySamples)
         
-        # Set anchor palm quaternion for calibrated frame
+        # > Set anchor palm quaternion for calibrated frame for splay
         self.palmQuat_Calibrated = self.palmQuat_WorldFrame.copy() 
         self.palmQuat_RotObj = R.from_quat(self.palmQuat_Calibrated)
         self.palmQuat_Calibrated_RotObj_inv = self.palmQuat_RotObj.inv()
 
-        self.fingerQuats_Calibrated = [q.copy() for q in self.fingerQuats_WorldFrame]
-        self.fingerQuats_Calibrated_RotObj = [R.from_quat(q) for q in self.fingerQuats_Calibrated]
+        self.fingerQuats_Calibrated_Splay = [q.copy() for q in self.fingerQuats_WorldFrame]
+        self.fingerQuats_Calibrated_Splay_RotObj = [R.from_quat(q) for q in self.fingerQuats_Calibrated_Splay]
+        self.fingerQuats_Calibrated_Splay_RotObj_inv = [r.inv() for r in self.fingerQuats_Calibrated_Splay_RotObj]
 
+        # > Calculate fist position quaternions
         self.FistPosEuler = self._average_to_euler(fistSamples)
 
+        self.fingerQuats_Calibrated_Fist = [q.copy() for q in self.fingerQuats_WorldFrame]
+        self.fingerQuats_Calibrated_Fist_RotObj = [R.from_quat(q) for q in self.fingerQuats_Calibrated_Fist]
+        self.fingerQuats_Calibrated_Fist_RotObj_inv = [r.inv() for r in self.fingerQuats_Calibrated_Fist_RotObj]
+
+        # > Derive finger rotation axes and max angles from calibration data
+        self._finger_ranges_from_calibration() 
+       
         self.calibrated = True
-        
+      
         if self.debug:
             print("Hand calibration complete.")
 
@@ -134,8 +151,41 @@ class Hand:
 
         return self._madg_to_euler()
 
+    def _finger_ranges_from_calibration(self):
+        # # Example usage:
+        # q_ref  = [0,0,0,1]                   # replace with your base quaternion
+        # q_curr = [0.0, 0.7071, 0.0, 0.7071]  # example
+        # R_rel = rel_rotation(q_ref, q_curr)
+        # axis_local, angle0 = axis_from_rel(R_rel)
+        # axis_world = axis_in_world(axis_local, q_ref) if axis_local is not None else None
+
+        # # Later measurement:
+        # q_new = [ ... ]   # new quaternion
+        # R_rel_new = rel_rotation(q_ref, q_new)
+        # twist = twist_angle_about_axis(R_rel_new, axis_local)  # radians
+
+        # Swing: Orientation of the rotation axis in world frame
+        # Twist: Rotation about the axis
+
+        for i, fname in enumerate(self.FINGER_NAMES):
+            q_ref = self.fingerQuats_Calibrated_Splay[i] # Base quaternion
+            q_curr = self.fingerQuats_Calibrated_Fist[i] # Rotated quaternion
+
+            R_rel = self._rel_rotation(q_ref, q_curr) # Rotation from base to current, in base frame
+            axis_local, angle0 = self._axis_from_q(R_rel)
+            axis_world = self._axis_in_world(q_ref, axis_local) if axis_local is not None else None
+
+            self.finger_twist_axes[i] = axis_world # axis of rotation for each finger in world frame
+            self.finger_max_angles[i] = angle0     # Maximum angle for each finger in radians
+
+            if self.debug:
+                print(f"{fname} twist axis: {axis_world}, angle: {np.degrees(angle0):.2f}°")
+                print(f"{fname} max angle: {np.degrees(self.finger_max_angles[i]):.2f}°")
+            
+
+        
     # -------------------------------------------------------
-    # --- SENSOR PROCESSING ---
+    # ------------------ SENSOR PROCESSING ------------------
     # -------------------------------------------------------
     def _process_packet(self, frame):
         """Validate and process raw sensor data frame."""
@@ -169,12 +219,78 @@ class Hand:
         fingers = vals[9:].reshape(5, 6)
 
         return P, fingers
+    
+    # -------------------------------------------------------
+    # ------------------- QUATERNION MATH -------------------
+    # -------------------------------------------------------
 
-    # -------------------------------------------------------
-    # --- QUATERNION UPDATES ---
-    # -------------------------------------------------------
+    # * Compute the relative rotation quaternion from q_ref to q_current.
+    def _rel_rotation(self, q_ref, q_current):
+        r_ref = R.from_quat(q_ref)
+        r_current = R.from_quat(q_current)
+        r_rel = r_ref.inv() * r_current
+        
+        return r_rel.as_quat()
+    
+    # * Extract the axis and angle of rotation from a relative rotation quaternion.
+    def _axis_from_q(self, quat, epsilon=1e-6):
+        rotvec = R.from_quat(quat).as_rotvec()
+        angle = np.linalg.norm(rotvec)
+
+        if angle < epsilon:
+            return np.array([1, 0, 0], dtype=np.float64)  # Default axis
+        
+        axis_local = rotvec / angle
+        
+        return axis_local, angle
+    
+    # * Convert a local axis to world coordinates using the quaternion.
+    def _axis_in_world(self, quat, axis_local):
+        rot = R.from_quat(quat)
+        axis_world = rot.apply(axis_local)
+        return axis_world
+    
+    #  * Decompose R_rel into twist about axis_local and swing (the rest of the rotation).
+    #  * Return twist angle in radians. 
+    def _twist_angle(self, quat, axis, epsilon=1e-6):
+        q = R.from_quat(quat) # [w, x, y, z]
+        v = q[1:4] # [x, y, z]
+        w = q[0]   # w
+
+        # > Vector part parallel to axis of rotation
+        v_parallel = axis * np.dot(v, axis)
+        
+        # > Compute twist angle about axis
+        norm_v_parallel = np.linalg.norm(v_parallel)
+
+        if norm_v_parallel < epsilon and abs(w) > epsilon:
+            return 0.0  # No rotation
+        
+        # > Convert to radians
+        angle = 2 * np.arctan2(norm_v_parallel, w)
+
+        if np.dot(v_parallel, axis) < 0:
+            angle = -abs(angle)
+
+        return angle
+    
+    # # Example usage:
+    # q_ref  = [0,0,0,1]                   # replace with your base quaternion
+    # q_curr = [0.0, 0.7071, 0.0, 0.7071]  # example
+    # R_rel = rel_rotation(q_ref, q_curr)
+    # axis_local, angle0 = axis_from_rel(R_rel)
+    # axis_world = axis_in_world(axis_local, q_ref) if axis_local is not None else None
+
+    # # Later measurement:
+    # q_new = [ ... ]   # new quaternion
+    # R_rel_new = rel_rotation(q_ref, q_new)
+    # twist = twist_angle_about_axis(R_rel_new, axis_local)  # radians
+
+    # --------------------------------------------------------
+    # ------------------ QUATERNION UPDATES ------------------
+    # --------------------------------------------------------
     def _update_madgwick(self, palmRaw, fingersRaw):
-        # --- Freeze if motion is tiny ---
+        # > Freeze if motion is tiny 
         gyr_norm = np.linalg.norm(palmRaw[3:6]) # overall rate of rotation of the palm.
         acc_norm = np.linalg.norm(palmRaw[:3])  #  overall strength of acceleration on the palm.
 
@@ -182,28 +298,28 @@ class Hand:
             # Skip update for very small motion
             return
 
-        # --- Update palm ---
+        # > Update palm 
         acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
-        # --- Skip Mag update if mag data suspicious ---
+        # > Skip Mag update if mag data suspicious 
         if np.linalg.norm(mag) < 0.1 or np.linalg.norm(mag) > 2:
             self.palmQuat_WorldFrame = self.madgwickPalm.updateIMU(self.palmQuat_WorldFrame, gyr, acc)
         else:
             self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(self.palmQuat_WorldFrame, gyr, acc, mag)
 
-        # --- Update fingers ---
+        # > Update fingers 
         for i in range(5):
             a, g = fingersRaw[i, :3], fingersRaw[i, 3:]
             if np.linalg.norm(g) < 0.05 and np.linalg.norm(a) < 0.05:
                 continue  # Skip if no motion
             self.fingerQuats_WorldFrame[i] = self.madgwickFingers[i].updateIMU(self.fingerQuats_WorldFrame[i], g, a)
 
-        # --- Update all quats to calibrated frame ---
+        # > Update all quats to calibrated frame 
         self._update_all_quats()
 
     def _updatePalm(self):
         """Update calibrated frame palm quaternion."""
         if self.calibrated:
-            # Convert to calibrated frame
+            # > Convert to calibrated frame
             palm_rot = R.from_quat(self.palmQuat_WorldFrame)
             new_rot = self.palmQuat_Calibrated_RotObj_inv * palm_rot
             
@@ -219,26 +335,26 @@ class Hand:
             finger_rot_world = R.from_quat(self.fingerQuats_WorldFrame[i])
             
             if self.calibrated:
-                # Current palm and finger in world frame
+                # > Current palm and finger in world frame
                 palm_rot_world = R.from_quat(self.palmQuat_WorldFrame)
                 
-                # Calibrated palm and finger orientations (recorded at calibration time)
+                # > Calibrated palm and finger orientations (recorded at calibration time)
                 palm_rot_calib = R.from_quat(self.palmQuat_Calibrated)
                 finger_rot_calib = R.from_quat(self.fingerQuats_Calibrated[i])
                 
-                # Transform current finger orientation into calibrated palm frame
-                # Step 1: express current finger orientation relative to current palm
+                # > Transform current finger orientation into calibrated palm frame
+                # > Step 1: express current finger orientation relative to current palm
                 finger_rel_to_palm = palm_rot_world.inv() * finger_rot_world
                 
-                # Step 2: express that relative rotation in the *calibrated* palm frame
+                # > Step 2: express that relative rotation in the *calibrated* palm frame
                 new_rot = palm_rot_calib * finger_rel_to_palm * finger_rot_calib.inv()
                 
-                # Save updated quaternions
+                # > Save updated quaternions
                 self.fingerQuats_CalibratedFrame[i] = new_rot.as_quat()
                 self.fingerQuats_CalibratedFrame_RotObj[i] = new_rot
                 self.fingerQuats_CalibratedFrame_RotObj_inv[i] = new_rot.inv()
             else:
-                # Before calibration, just copy world-frame quats
+                # > Before calibration, just copy world-frame quats
                 self.fingerQuats_CalibratedFrame[i] = self.fingerQuats_WorldFrame[i].copy()
 
 
@@ -247,9 +363,9 @@ class Hand:
         self._updatePalm()
         self._updateFingers()
 
-    # -------------------------------------------------------
-    # --- EULER CONVERSION ---
-    # -------------------------------------------------------
+    # --------------------------------------------------------
+    # ------------------- EULER CONVERSION -------------------
+    # --------------------------------------------------------
     def _madg_to_euler(self):
         """Compute Euler angles for palm + fingers relative to palm with smoothing and deadband."""
         eulers = [None] * 6
@@ -281,20 +397,22 @@ class Hand:
                 diff = np.abs(eulers[i] - self.euler[i])
                 eulers[i][diff > 180] -= np.sign(eulers[i][diff > 180]) * 360
 
-                # apply smoothing (lowpass filter)
+                # > Apply smoothing (lowpass filter)
                 smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
 
-                # apply deadband: ignore tiny changes
+                # > Apply deadband: ignore tiny changes
                 delta = np.abs(smoothed - self.euler[i])
                 smoothed[delta < deadband] = self.euler[i][delta < deadband]
 
                 self.euler[i] = smoothed
 
-
-
     # -------------------------------------------------------
     # --- JOINT MAPPING ---
     # -------------------------------------------------------
+
+    def _palm_to_joint_angles(self):
+        
+
     def frame_to_joint_angles(self, frame):
         self._process_packet(frame)
         euler_angles = self._madg_to_euler()
@@ -308,7 +426,7 @@ class Hand:
         if abs(palm_pitch) < 2: palm_pitch = 0
 
         joint_angles[39] = np.clip(-np.radians(palm_roll) * 0.5, -1, 1) # wrist rotation
-        joint_angles[40] = np.clip(-np.radians(palm_pitch) * 0.3, -1, 1)   # wrist flexion
+        joint_angles[40] = np.clip(np.radians(palm_pitch) * 0.3, -1, 1)   # wrist flexion
 
         for i, fname in enumerate(self.FINGER_NAMES):
             _, _, pitch = euler_angles[i + 1]
@@ -319,11 +437,11 @@ class Hand:
             ranges = self.joint_ranges[fname]
 
             if fname == "F5":
-                # Nonlinear scaling for thumb rotation
+                # > Nonlinear scaling for thumb rotation
                 thumb_flex = np.clip(np.sign(pitch_rad) * (abs(pitch_rad) ** 1.3) * 2.0, -1, 1)
                 joint_angles[joints[0]] = thumb_flex
 
-                # Optional: you can still scale the other two thumb joints linearly or adjust as needed
+                # > Optional: you can still scale the other two thumb joints linearly or adjust as needed
                 joint_angles[joints[1]] = np.clip(-pitch_rad * 2.0, 0, ranges[1])
                 joint_angles[joints[2]] = np.clip(-pitch_rad * 1.5, 0, ranges[2])
             else:
@@ -332,9 +450,8 @@ class Hand:
                 joint_angles[joints[1]] = flexion * ranges[1]
                 joint_angles[joints[2]] = flexion * ranges[2]
 
-        # ------------------------
-        # Temporal smoothing step
-        # ------------------------
+        
+        # > Temporal smoothing step
         if not hasattr(self, 'prev_joint_angles'):
             self.prev_joint_angles = joint_angles.copy()
         else:
@@ -342,9 +459,8 @@ class Hand:
                 joint_angles[j] = 0.3 * joint_angles[j] + 0.7 * self.prev_joint_angles.get(j, joint_angles[j])
             self.prev_joint_angles = joint_angles.copy()
 
-        # ------------------------
-        # Return only the requested finger, or palm if None
-        # ------------------------
+        
+        # > Return only the requested finger, or palm if None
         # finger = "F1"  # Pinkie
         # finger = "F2"  # Ring
         # finger = "F3"  # Middle
@@ -377,9 +493,9 @@ class Hand:
             joints[j[2]] = norm_pitch * r[2]
         return joints
 
-    # -------------------------------------------------------
-    # --- STATUS & UTILITIES ---
-    # -------------------------------------------------------
+    # --------------------------------------------------------
+    # ------------------ STATUS & UTILITIES ------------------
+    # --------------------------------------------------------
     def getEuler(self):
         """Return current Euler angles as dictionary."""
         return {
