@@ -8,7 +8,6 @@ class Hand:
     * Represents a human hand modeled from IMU sensor data using Madgwick filters.
     * Handles calibration, orientation tracking, and conversion to joint angles.
     """
-    
 
     FINGER_NAMES = ["F1", "F2", "F3", "F4", "F5"]
     FINGER_TO_NAME = {"F1": "pinkie", "F2": "ring", "F3": "middle", "F4": "index", "F5": "thumb"}
@@ -102,7 +101,7 @@ class Hand:
         self._prev_quat = {
             'palm': self.palmQuat_WorldFrame.copy(),
             **{f"finger{i}": self.fingerQuats_WorldFrame[i].copy() for i in range(5)}
-}
+        }
 
         # === CALIBRATION ===
         self.SplayPosEuler = [None] * 6 # Euler angles for palm + fingers in splay position
@@ -185,8 +184,28 @@ class Hand:
             print(f"Finger {i} relative rotation (Euler):", finger_rel.as_euler('xyz', degrees=True))
         print("===============================================================")
         
+        self.calculateOffsets()
+
         if self.debug:
             print("Hand calibration complete.")
+
+    # * Calculate per-finger offsets from splay position for joint angle mapping.
+    def calculateOffsets(self):
+        #| ==============================================================================
+        #| Parameters: 
+        #| -----------
+        #| > None; uses self.SplayPosEuler set during calibration
+        #|
+        #| Returns: 
+        #| --------
+        #| > None; updates internal joint offset state
+        #| ==============================================================================
+
+        self.jointOffsets = {}
+        for i, fname in enumerate(self.FINGER_NAMES):
+            offset = self.palmQuat_Calibrated_RotObj * self.fingerQuats_Calibrated_RotObj_inv[i]
+
+            self.jointOffsets[fname] = offset.as_quat()
 
     # * Convert averaged frame samples to Euler angles.
     def _average_to_euler(self, samples):
@@ -346,7 +365,7 @@ class Hand:
             q_palm_new = self.madgwickPalm.updateMARG(self.palmQuat_WorldFrame, gyr, acc, mag)
 
         # > Normalize & continuity (implement continuity in snippet B)
-        q_palm_new = q_palm_new / np.linalg.norm(q_palm_new)
+        # q_palm_new = q_palm_new / np.linalg.norm(q_palm_new)
         q_palm_new = self._ensure_quat_continuity(q_palm_new, 'palm')
         self.palmQuat_WorldFrame = q_palm_new
 
@@ -459,6 +478,7 @@ class Hand:
 
             if self.calibrated:
                 # > Transform finger from world → calibrated palm frame
+                corrected_rot = palm_ref_inv * self.fingerOffsets[self.FINGER_NAMES[i]]
                 new_rot = palm_ref_inv * finger_rot_world
 
                 # > Remove per-finger calibration offset (zero pose)
@@ -684,13 +704,11 @@ class Hand:
 
     def compute_joint_angles_pybullet(self, frame):
         """
-        Compute the right-hand joint angles in radians, ready for PyBullet,
-        using the current IMU quaternions, calibrated frame, and URDF axes.
-        Handles quaternion sign flips and clips to URDF limits.
-
-        Returns:
-            dict: {joint_index: angle_in_radians}
+        Compute right-hand joint angles (radians) for PyBullet using IMU quaternions.
+        Uses robust geometric method: rotation about axis is measured from planar projections,
+        not by dot-product of rotvecs.
         """
+
         self._process_packet(frame)
         joint_angles = {}
 
@@ -705,38 +723,47 @@ class Hand:
             "right_wrist_flexion": np.array([-0.001675, 0.005454, -0.999984])
         }
 
-        rotvec = palm_rel_rot.as_rotvec()
+        # Helper for computing angle about a known axis using plane-projection method
+        def compute_angle_about_axis(rot: R, axis: np.ndarray) -> float:
+            axis = axis / np.linalg.norm(axis)
+            # choose reference vector not parallel to axis
+            ref = np.array([1.0, 0.0, 0.0])
+            if abs(np.dot(ref, axis)) > 0.9:
+                ref = np.array([0.0, 1.0, 0.0])
+            v1 = ref - np.dot(ref, axis) * axis
+            v1 /= np.linalg.norm(v1)
+            v2 = rot.apply(ref)
+            v2 -= np.dot(v2, axis) * axis
+            v2 /= np.linalg.norm(v2)
+            angle = np.arctan2(np.dot(np.cross(v1, v2), axis), np.dot(v1, v2))
+            return angle
+
         for joint_name, axis in wrist_axes.items():
-            angle = np.dot(rotvec, axis) * self.wrist_scale
-
-            # get joint index from the mapping
+            angle = compute_angle_about_axis(palm_rel_rot, axis) * self.wrist_scale
             joint_index = [k for k, v in self.right_hand_joints.items() if v == joint_name][0]
-
-            # simple clipping to avoid exceeding limits
-            lower, upper = -1.0, 1.0
-            joint_angles[joint_index] = np.clip(angle, lower, upper)
+            joint_angles[joint_index] = np.clip(angle, -1.0, 1.0)
 
         # --------------------------
         # FINGER JOINTS
         # --------------------------
         urdf_axes = {
-            "F5": [np.array([-0.005484,0.999815,-0.018455]), np.array([0.1498,0.508524,-0.847916]), np.array([-0.866527,0.483381,0.12439])],  # Thumb
-            "F4": [np.array([-0.166062,-0.178987,-0.969735]), np.array([-0.004854,0.178987,-0.983839]), np.array([-0.004854,0.178987,-0.983839])],  # Index
-            "F3": [np.array([-0.032554,-0.040344,-0.998655]), np.array([-0.002318,0.040344,-0.999183]), np.array([-0.002318,0.040344,-0.999183])],  # Middle
-            "F2": [np.array([-0.069994,-0.064303,-0.995472]), np.array([-0.000383,-0.064303,-0.99793]), np.array([-0.000383,-0.064303,-0.99793])],  # Ring
-            "F1": [np.array([-0.16964,-0.168245,-0.971039]), np.array([0.001556,-0.168245,-0.985744]), np.array([0.001556,-0.168245,-0.985744])]  # Pinkie
+            "F5": [np.array([-0.005484,0.999815,-0.018455]), np.array([0.1498,0.508524,-0.847916]), np.array([-0.866527,0.483381,0.12439])],
+            "F4": [np.array([-0.166062,-0.178987,-0.969735]), np.array([-0.004854,0.178987,-0.983839]), np.array([-0.004854,0.178987,-0.983839])],
+            "F3": [np.array([-0.032554,-0.040344,-0.998655]), np.array([-0.002318,0.040344,-0.999183]), np.array([-0.002318,0.040344,-0.999183])],
+            "F2": [np.array([-0.069994,-0.064303,-0.995472]), np.array([-0.000383,-0.064303,-0.99793]), np.array([-0.000383,-0.064303,-0.99793])],
+            "F1": [np.array([-0.16964,-0.168245,-0.971039]), np.array([0.001556,-0.168245,-0.985744]), np.array([0.001556,-0.168245,-0.985744])]
         }
 
         for i, finger_id in enumerate(self.FINGER_NAMES):
             finger_rot_world = R.from_quat(self.fingerQuats_WorldFrame[i])
 
-            # Ensure quaternion sign continuity
+            # quaternion sign continuity
             prev_quat = self._prev_quat[f"finger{i}"]
             if np.dot(finger_rot_world.as_quat(), prev_quat) < 0:
                 finger_rot_world = R.from_quat(-finger_rot_world.as_quat())
             self._prev_quat[f"finger{i}"] = finger_rot_world.as_quat()
 
-            # Rotation relative to calibrated palm
+            # relative rotation to calibrated palm
             finger_rel_rot = self.palmQuat_Calibrated_RotObj.inv() * finger_rot_world
 
             urdf_joint_indices = self.finger_joint_mapping[finger_id]
@@ -744,15 +771,84 @@ class Hand:
 
             for j, joint_index in enumerate(urdf_joint_indices):
                 axis = axes[j]
-                angle = np.dot(finger_rel_rot.as_rotvec(), axis) * self.finger_scale
-
-                lower = 0.0
-                upper = self.joint_ranges[finger_id][j]
+                angle = compute_angle_about_axis(finger_rel_rot, axis) * self.finger_scale
+                lower, upper = 0.0, self.joint_ranges[finger_id][j]
                 joint_angles[joint_index] = np.clip(angle, lower, upper)
 
-                self.jointangles = joint_angles
-
+        self.jointangles = joint_angles
         return joint_angles
+
+    # def compute_joint_angles_pybullet(self, frame):
+    #     """
+    #     Compute the right-hand joint angles in radians, ready for PyBullet,
+    #     using the current IMU quaternions, calibrated frame, and URDF axes.
+    #     Handles quaternion sign flips and clips to URDF limits.
+
+    #     Returns:
+    #         dict: {joint_index: angle_in_radians}
+    #     """
+    #     self._process_packet(frame)
+    #     joint_angles = {}
+
+    #     # --------------------------
+    #     # WRIST JOINTS
+    #     # --------------------------
+    #     palm_rot_world = R.from_quat(self.palmQuat_WorldFrame)
+    #     palm_rel_rot = self.palmQuat_Calibrated_RotObj.inv() * palm_rot_world
+
+    #     wrist_axes = {
+    #         "right_wrist_rotation": np.array([-0.005484, 0.999815, -0.018455]),
+    #         "right_wrist_flexion": np.array([-0.001675, 0.005454, -0.999984])
+    #     }
+
+    #     rotvec = palm_rel_rot.as_rotvec()
+    #     for joint_name, axis in wrist_axes.items():
+    #         angle = np.dot(rotvec, axis) * self.wrist_scale
+
+    #         # get joint index from the mapping
+    #         joint_index = [k for k, v in self.right_hand_joints.items() if v == joint_name][0]
+
+    #         # simple clipping to avoid exceeding limits
+    #         lower, upper = -1.0, 1.0
+    #         joint_angles[joint_index] = np.clip(angle, lower, upper)
+
+    #     # --------------------------
+    #     # FINGER JOINTS
+    #     # --------------------------
+    #     urdf_axes = {
+    #         "F5": [np.array([-0.005484,0.999815,-0.018455]), np.array([0.1498,0.508524,-0.847916]), np.array([-0.866527,0.483381,0.12439])],  # Thumb
+    #         "F4": [np.array([-0.166062,-0.178987,-0.969735]), np.array([-0.004854,0.178987,-0.983839]), np.array([-0.004854,0.178987,-0.983839])],  # Index
+    #         "F3": [np.array([-0.032554,-0.040344,-0.998655]), np.array([-0.002318,0.040344,-0.999183]), np.array([-0.002318,0.040344,-0.999183])],  # Middle
+    #         "F2": [np.array([-0.069994,-0.064303,-0.995472]), np.array([-0.000383,-0.064303,-0.99793]), np.array([-0.000383,-0.064303,-0.99793])],  # Ring
+    #         "F1": [np.array([-0.16964,-0.168245,-0.971039]), np.array([0.001556,-0.168245,-0.985744]), np.array([0.001556,-0.168245,-0.985744])]  # Pinkie
+    #     }
+
+    #     for i, finger_id in enumerate(self.FINGER_NAMES):
+    #         finger_rot_world = R.from_quat(self.fingerQuats_WorldFrame[i])
+
+    #         # Ensure quaternion sign continuity
+    #         prev_quat = self._prev_quat[f"finger{i}"]
+    #         if np.dot(finger_rot_world.as_quat(), prev_quat) < 0:
+    #             finger_rot_world = R.from_quat(-finger_rot_world.as_quat())
+    #         self._prev_quat[f"finger{i}"] = finger_rot_world.as_quat()
+
+    #         # Rotation relative to calibrated palm
+    #         finger_rel_rot = self.palmQuat_Calibrated_RotObj.inv() * finger_rot_world
+
+    #         urdf_joint_indices = self.finger_joint_mapping[finger_id]
+    #         axes = urdf_axes[finger_id]
+
+    #         for j, joint_index in enumerate(urdf_joint_indices):
+    #             axis = axes[j]
+    #             angle = np.dot(finger_rel_rot.as_rotvec(), axis) * self.finger_scale
+
+    #             lower = 0.0
+    #             upper = self.joint_ranges[finger_id][j]
+    #             joint_angles[joint_index] = np.clip(angle, lower, upper)
+
+    #             self.jointangles = joint_angles
+
+    #     return joint_angles
 
 
 
