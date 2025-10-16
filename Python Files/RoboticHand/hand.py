@@ -105,9 +105,13 @@ class Hand:
         self.FistPosEuler = [None] * 6
         self.calibrated = False
 
-        # > Recorded splay and fist quaternions during calibration
+        # > Palm axis calibration variables
         self.palmQuat_Splay = np.array([1, 0, 0, 0], dtype=np.float64)
+        self.palmQuat_Roll = np.array([1, 0, 0, 0], dtype=np.float64)
+        self.palmQuat_Flex = np.array([1, 0, 0, 0], dtype=np.float64)
         self.palmQuat_Fist = np.array([1, 0, 0, 0], dtype=np.float64)
+
+        # > Finger axis calibration variables
         self.fingerQuats_Splay = [np.array([1, 0, 0, 0], dtype=np.float64) for _ in range(5)]
         self.fingerQuats_Fist = [np.array([1, 0, 0, 0], dtype=np.float64) for _ in range(5)]
         
@@ -116,13 +120,15 @@ class Hand:
         self.fingerQuats_Thumb_Rotated = np.array([1, 0, 0, 0], dtype=np.float64)
 
         self.finger_twist_axes = np.array([None] * 5)  # axis of rotation for each finger in world frame
+        self.RollAxis = np.array([0, 0, 0], dtype=np.float64)  # axis of rotation for palm roll in world frame
+        self.FlexAxis = np.array([0, 0, 0], dtype=np.float64)  # axis of rotation for palm flex in world frame
         self.finger_max_angles = np.array([0] * 5)    # maximum rotation angle for each finger in radians
 
     # -------------------------------------------------------
     # --------------------- CALIBRATION ---------------------
     # -------------------------------------------------------
     # * Calibrate splay and fist positions, with flip correction, to compute max finger angles and twist axes.
-    def calibrate(self, splaySamples, fistSamples):
+    def calibrate(self, splaySamples, fistSamples, rollSamples, flexSamples):
         # | Get 50 samples of splay and fist positions from calibration routines.
         # | Average these values to get stable reference positions, and accelerometer
         # | data to detect flipped fingers. If the accelerometer data goes from positive
@@ -141,18 +147,22 @@ class Hand:
         # | finger's maximum flexion angle. These maximum angles are then used to scale future 
         # | movements. 
 
-        # > Extract average accelerometer data for palm and fingers for flip detection in fingers
+        # === SPLAYED HAND ===
+        # > Extract average accelerometer data for palm and fingers for flip detection in fingers and palm
         self.palmAcc_Splay, self.fingerAcc_Splay = self._extract_accel(splaySamples) 
-        self.palmAcc_Fist, self.fingerAcc_Fist = self._extract_accel(fistSamples)    
-        
+        self.palmAcc_Fist, self.fingerAcc_Fist = self._extract_accel(fistSamples) 
+        self.palmAcc_Roll, self.fingerAcc_Roll = self._extract_accel(rollSamples)   
+        self.palmAcc_Flex, self.fingerAcc_Flex = self._extract_accel(flexSamples)
+
         # > Update to get quaternions for splay position in world frame
         self.SplayPosEuler = self._average_to_euler(splaySamples)
         self.palmQuat_Splay = self.palmQuat_WorldFrame.copy()
         self.fingerQuats_Splay = [q.copy() for q in self.fingerQuats_WorldFrame]
-
+            
         # > Define splay position as the anchor for all other movement
         self.setAnchors()  
 
+        # === FIST HAND ===
         # > Update to get quaternions for fist position in world frame
         self.FistPosEuler = self._average_to_euler(fistSamples)
         self.palmQuat_Fist = self.palmQuat_WorldFrame.copy()
@@ -167,20 +177,46 @@ class Hand:
         # > Compute full finger angle ranges with flip correction
         self._finger_ranges_from_calibration()
 
+        # === ROLLED HAND ===
+        # > Update to get quaternions for rolled position in world frame
+        self.RollPosEuler = self._average_to_euler(rollSamples)
+        self.palmQuat_Roll = self.palmQuat_WorldFrame.copy()
+
+        # === FLEXED HAND ===
+        # > Update to get quaternions for flexed position in world frame
+        self.FlexPosEuler = self._average_to_euler(flexSamples)
+        self.palmQuat_Flex = self.palmQuat_WorldFrame.copy()
+
+        self._compute_Palm_Axes()
+
         if self.debug:
+            print("================= Calibration Data =================")
+            print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
+            print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
+            print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
+            print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
+            print("----------------------------------------------------")
+            for i, fname in enumerate(self.FINGER_NAMES):
+                print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Splay:", np.round(self.fingerAcc_Splay[i], 3))
+                print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Fist:", np.round(self.fingerAcc_Fist[i], 3)) 
+            print("----------------------------------------------------")
+            print("Palm splay quaternion:", np.round(self.palmQuat_Splay, 3))
+            print("Palm splay rotation matrix:\n", np.round(R.from_quat(self.palmQuat_Splay).as_matrix(), 3))
+            print("Finger Quaternions (splay):", [np.round(q, 2) for q in self.fingerQuats_Splay])
+            print("----------------------------------------------------")
+            print("Palm fist quaternion:", np.round(self.palmQuat_Fist, 3))
+            print("Palm fist rotation matrix:\n", np.round(R.from_quat(self.palmQuat_Fist).as_matrix(), 3))
+            print("Finger Quaternions (fist, corrected):", [np.round(q, 2) for q in self.fingerQuats_Fist])
+            print("----------------------------------------------------")
             for i, fname in enumerate(self.FINGER_NAMES):
                 if flips[i]:
                     print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) flipped during calibration and was corrected.")
             print("Finger Max Angles (degrees):", np.round(np.degrees(self.finger_max_angles), 2))
             print("Finger Twist Axes (world frame):", [np.round(axis, 2) for axis in self.finger_twist_axes])
-            print("Hand calibration complete.")
-
-            print("Palm flat quaternion:", np.round(self.palmQuat_Splay, 3))
-            print("Palm flat acceleration:", np.round(self.palmAcc_Splay, 3))
-            print("Palm flat rotation matrix:\n", np.round(R.from_quat(self.palmQuat_Splay).as_matrix(), 3))
-            print("Palm tilt quaternion:", np.round(self.palmQuat_Fist, 3))
-            print("Palm tilt acceleration:", np.round(self.palmAcc_Fist, 3))
-            print("Palm tilt rotation matrix:\n", np.round(R.from_quat(self.palmQuat_Fist).as_matrix(), 3))
+            print("----------------------------------------------------")
+            print("Palm Roll Axis (world frame):", np.round(self.RollAxis, 2))
+            print("Palm Flex Axis (world frame):", np.round(self.FlexAxis, 2))
+            print("=====================================================")
 
         self.calibrated = True
 
@@ -200,9 +236,39 @@ class Hand:
         self.fingerQuats_Calibrated_Splay_RotObj_inv = [r.inv() for r in self.fingerQuats_Calibrated_Splay_RotObj]
 
         if self.debug:
-            print("Anchors set.")
-            print("Palm Calibrated Quaternion:", np.round(self.palmQuat_Calibrated, 3))
-            print("Finger Quaternions (calibrated splay):", [np.round(q, 2) for q in self.fingerQuats_Calibrated_Splay])
+            print("-------------------- Anchor Data --------------------")
+            print("Calibrated Palm Quaternion:", np.round(self.palmQuat_Calibrated, 3))
+            print("Calibrated Finger Quaternions:", [np.round(q, 2) for q in self.fingerQuats_Calibrated_Splay])
+            print("-----------------------------------------------------")
+
+    def _compute_Palm_Axes(self):
+        """
+        Compute the palm's flexion and roll axes using calibrated palm orientations.
+        Derived from relative rotations between the splay, flex, and roll poses.
+        """
+        # > Compute roll axis: Splay -> Roll
+        rel_roll = R.from_quat(self.palmQuat_Roll) * R.from_quat(self.palmQuat_Splay).inv()
+        roll_vec = rel_roll.as_rotvec()
+        roll_norm = np.linalg.norm(roll_vec)
+        if roll_norm > 1e-8:
+            self.RollAxis = roll_vec / roll_norm
+            self.RollAngle = roll_norm
+        else:
+            # fallback axis if rotation is too small
+            self.RollAxis = np.array([1.0, 0.0, 0.0])
+            self.RollAngle = 0.0
+
+        # > Compute flex axis: Splay -> Flex
+        rel_flex = R.from_quat(self.palmQuat_Flex) * R.from_quat(self.palmQuat_Splay).inv()
+        flex_vec = rel_flex.as_rotvec()
+        flex_norm = np.linalg.norm(flex_vec)
+        if flex_norm > 1e-8:
+            self.FlexAxis = flex_vec / flex_norm
+            self.FlexAngle = flex_norm
+        else:
+            # fallback axis if rotation is too small
+            self.FlexAxis = np.array([0.0, 1.0, 0.0])
+            self.FlexAngle = 0.0
 
     def _average_to_euler(self, samples):
         """Convert averaged frame samples to Euler angles."""
@@ -452,7 +518,8 @@ class Hand:
                 finger_rot_calib = R.from_quat(self.fingerQuats_Calibrated_Splay[i])
                 
                 # > Transform current finger orientation into calibrated palm frame
-                # > Step 1: express current finger orientation relative to current palm
+                # > Step 1: express current finger orientation relative to current palm, in world frame 
+                # > (get absolute angle between them)
                 finger_rel_to_palm = palm_rot_world.inv() * finger_rot_world
                 
                 # > Step 2: express that relative rotation in the *calibrated* palm frame

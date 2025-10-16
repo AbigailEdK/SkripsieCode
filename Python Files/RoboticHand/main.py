@@ -47,8 +47,8 @@ import numpy as np
 p.connect(p.GUI) # Open simulation with GUI
 p.setAdditionalSearchPath(pybullet_data.getDataPath()) # To load other files from pybullet_data
 
-urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
-# urdf_dir = r"/Users/abigail/Desktop/Skripsie Code/TestRig/Python/GeorgeControl"
+# urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
+urdf_dir = r"/Users/abigail/Desktop/Skripsie Code/TestRig/Python/GeorgeControl"
 urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
 robot = p.loadURDF(urdf_path, useFixedBase=True)
 
