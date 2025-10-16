@@ -185,10 +185,10 @@ void transmitData(uint8_t sensor_addr, uint8_t sensor_num) {
     dataBuffer[14 + IMUCounter*6] = gz_raw * scale_G - GBiasZ[sensor_num];
 
     // // ----- Send CSV data over Serial (Python-friendly) -----
-    // Serial.print("F"); Serial.print(IMUCounter+1); Serial.print(": ");
-    // Serial.print(dataBuffer[9 + IMUCounter*6]); Serial.print(",");
-    // Serial.print(dataBuffer[10 + IMUCounter*6]); Serial.print(",");
-    // Serial.print(dataBuffer[11 + IMUCounter*6]); Serial.print(",");
+    Serial.print("F"); Serial.print(IMUCounter+1); Serial.print(": ");
+    Serial.print(dataBuffer[9 + IMUCounter*6]); Serial.print(",");
+    Serial.print(dataBuffer[10 + IMUCounter*6]); Serial.print(",");
+    Serial.print(dataBuffer[11 + IMUCounter*6]); Serial.println("");
     // Serial.print(dataBuffer[12 + IMUCounter*6]); Serial.print(",");
     // Serial.print(dataBuffer[13 + IMUCounter*6]); Serial.print(",");
     // Serial.println(dataBuffer[14 + IMUCounter*6]);  // newline signals end of row

@@ -7,7 +7,7 @@
 
 // VARIABLES -------------------------------------------
 float ahrsData[9];  
-float scale_ACCEL = 0.000244f;
+float scale_ACCEL = 8.0f / 32768.0f;
 float scale_GYRO  = 0.035f;
 
 float accelBiasX = 0;
@@ -122,17 +122,15 @@ void AHRScalibrateAccel(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms
     delay(delay_ms);
   }
 
-  // Compute average bias
   float avgX = (float)sumX / samples;
   float avgY = (float)sumY / samples;
   float avgZ = (float)sumZ / samples;
 
-  accelBiasX = avgX * scale_ACCEL;       // in g
-  accelBiasY = avgY * scale_ACCEL;       // in g
-  accelBiasZ = avgZ * scale_ACCEL - 1.0; // in g (remove 1g for Z)
-
+  // Store bias in RAW units
+  accelBiasX = avgX;
+  accelBiasY = avgY;
+  accelBiasZ = avgZ - 4096.0f;  // remove 1 g for ±8 g FS (4096 counts/g)
 }
-
 
 void AHRScalibrateMag(uint8_t sensor_addr, uint16_t samples, uint16_t delay_ms){
   int32_t sumX = 0, sumY = 0, sumZ = 0;
@@ -204,9 +202,9 @@ void AHRSPoll(uint8_t sensor_addr) {
   int16_t gy_raw = (int16_t)(raw[8] << 8 | raw[9]);
   int16_t gz_raw = (int16_t)(raw[10] << 8 | raw[11]);
 
-  dataBuffer[0] = ax_raw * scale_ACCEL - accelBiasX;
-  dataBuffer[1] = ay_raw * scale_ACCEL - accelBiasY;
-  dataBuffer[2] = az_raw * scale_ACCEL - accelBiasZ;
+  dataBuffer[0] = (ax_raw - accelBiasX) * scale_ACCEL;
+  dataBuffer[1] = (ay_raw - accelBiasY) * scale_ACCEL;
+  dataBuffer[2] = (az_raw - accelBiasZ) * scale_ACCEL - 1;
 
   dataBuffer[3] = gx_raw * scale_GYRO - gyroBiasX;
   dataBuffer[4] = gy_raw * scale_GYRO - gyroBiasY;
@@ -250,11 +248,16 @@ void AHRSPoll(uint8_t sensor_addr) {
   // dataBuffer[7] = 0;
   // dataBuffer[8] = 0;
 
+  // Serial.print("RAW: ");
+  // Serial.print(ax_raw); Serial.print(",");
+  // Serial.print(ay_raw); Serial.print(",");
+  // Serial.println(az_raw);
+
   // ----- Print / transmit CSV -----
   // Serial.print(" P: ");
   // Serial.print(dataBuffer[0]); Serial.print(",");
   // Serial.print(dataBuffer[1]); Serial.print(",");
-  // Serial.print(dataBuffer[2]); Serial.print(",");
+  // Serial.print(dataBuffer[2]); Serial.println("");
   // Serial.print(dataBuffer[3]); Serial.print(",");
   // Serial.print(dataBuffer[4]); Serial.print(",");
   // Serial.print(dataBuffer[5]); Serial.print(",");
