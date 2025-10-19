@@ -31,7 +31,7 @@
 
 # ------ Import libraries ------ 
 
-from handPipeline import run_calibration
+from handPipeline import run_calibration, load_calibration_from_csv
 import asyncio
 import time
 import pybullet as p
@@ -52,6 +52,7 @@ urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
 # urdf_dir = r"/Users/abigail/Desktop/Skripsie Code/TestRig/Python/GeorgeControl"
 urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
 robot = p.loadURDF(urdf_path, useFixedBase=True)
+debug = True
 
 # for i in range(p.getNumJoints(robot)):
 #     info = p.getJointInfo(robot, i)
@@ -87,61 +88,64 @@ def set_hand_joint_angles(angles_dict):
 # Main async loop
 # -------------------------
 async def main():
-    # 1. Connect BLE
-    if not await connect_ble():
-        return
-
-    # 2. Create hand object
     hand = Hand(100)
 
-    # 3. Run calibration
-    hand = await run_calibration(hand)
+    if debug == True:
+        hand = await load_calibration_from_csv(hand) # Existing data
+    else:
+        # 1. Connect BLE
+        if not await connect_ble():
+            return
+        
+        # 3. Run calibration
+        hand = await run_calibration(hand) # New data
+        
 
-    print("Ready for live data capture.")
-    await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
+        print("Ready for live data capture.")
+        await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
 
-    await send_command("POLL")
+        await send_command("POLL")
 
-    frame_times = collections.deque(maxlen=100)
-    last_frame_time = None
-    smoothed_freq = None
-    counter = 0
+        frame_times = collections.deque(maxlen=100)
+        last_frame_time = None
+        smoothed_freq = None
+        counter = 0
 
-    try:
-        while True:
-            frame = await get_full_hand_frame_async()
+        try:
+            while True:
+                frame = await get_full_hand_frame_async()
 
-            if frame is not None:
-                counter += 1
+                if frame is not None:
+                    counter += 1
 
-                # > Measure incoming sample rate
-                now = time.perf_counter()
-                if last_frame_time is not None:
-                    dt = now - last_frame_time
-                    frame_times.append(dt)
+                    # > Measure incoming sample rate
+                    now = time.perf_counter()
+                    if last_frame_time is not None:
+                        dt = now - last_frame_time
+                        frame_times.append(dt)
 
-                    # > Update sample rate estimate every 5 frames
-                    if len(frame_times) > 5:
-                        avg_dt = sum(frame_times) / len(frame_times)
-                        smoothed_freq = 1.0 / avg_dt
-                        hand.update_sample_rate(smoothed_freq)
-                
-                last_frame_time = now
-                
-                # > Process frame and set joint angles in simulation
-                joint_angles = hand.frame_to_joint_angles(frame)
-                set_hand_joint_angles(joint_angles)
+                        # > Update sample rate estimate every 5 frames
+                        if len(frame_times) > 5:
+                            avg_dt = sum(frame_times) / len(frame_times)
+                            smoothed_freq = 1.0 / avg_dt
+                            hand.update_sample_rate(smoothed_freq)
+                    
+                    last_frame_time = now
+                    
+                    # > Process frame and set joint angles in simulation
+                    joint_angles = hand.frame_to_joint_angles(frame)
+                    set_hand_joint_angles(joint_angles)
 
-            # > Step the simulation
-            p.stepSimulation()
-            await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
+                # > Step the simulation
+                p.stepSimulation()
+                await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
 
-    except KeyboardInterrupt:
-        print("Stopping simulation.")
-        await send_command("POLL")  
-    finally:
-        await disconnect_ble()
-        p.disconnect()
+        except KeyboardInterrupt:
+            print("Stopping simulation.")
+            await send_command("POLL")  
+        finally:
+            await disconnect_ble()
+            p.disconnect()
 
 # -------------------------
 # Entry point

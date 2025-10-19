@@ -63,7 +63,7 @@ class Hand:
         # === SCALING ===
         self.wrist_scale = 0.015
         self.finger_scale = 0.01
-        self.madgBeta = 0.1  # Madgwick filter gain
+        self.madgBeta = 0.31  # Madgwick filter gain
         self.madgZeta = 0.01  # Madgwick filter zeta
 
         # === FILTERS ===
@@ -129,12 +129,12 @@ class Hand:
 
     def _reset_filters(self):
         """Reset all Madgwick filters to identity quaternion."""
-        if not self.calibrated:
-            self.madgBeta = 0.1
-            self.madgZeta = 0.01
-        else:
-            self.madgBeta = 0.033
-            self.madgZeta = 0.003
+        # if not self.calibrated:
+        #     self.madgBeta = 0.1
+        #     self.madgZeta = 0.01
+        # else:
+        #     self.madgBeta = 0.033
+        #     self.madgZeta = 0.003
         
         # Reset palm filter
         self.madgwickPalm = Madgwick(beta = self.madgBeta, frequency=self.sample_rate, zeta=self.madgZeta)
@@ -230,10 +230,10 @@ class Hand:
 
         if self.debug:
             print("================= Calibration Data =================")
-            print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
-            print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
-            print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
-            print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
+            # print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
+            # print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
+            # print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
+            # print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
             # print("----------------------------------------------------")
 
             # for i, fname in enumerate(self.FINGER_NAMES):
@@ -243,7 +243,8 @@ class Hand:
 
             print("Palm splay quaternion:", np.round(self.palmQuatSplay_WorldFrame, 3))
             # print("Finger Quaternions (splay):", [np.round(q, 2) for q in self.fingerQuats_Splay])
-            print("Rotation angles (degrees):", self.SplayAngle)
+            print("Rotation angle (degrees):", self.SplayAngle)
+            print("Beta = ", self.madgBeta)
             print("Rotation axis (world frame):", np.round(self.SplayAxis, 3))
             print("Dot product with Splay axis:", np.dot(self.SplayAxis, self.SplayAxis))
             print("--------------------------FIST DATA--------------------------")
@@ -251,14 +252,16 @@ class Hand:
             print("Palm fist quaternion (World Frame):", np.round(self.palmQuatFist_WorldFrame, 3))
             print("Palm fist quaternion (Calibrated Frame):", np.round(self.palmQuatFist_CalibratedFrame, 3))
             # print("Finger Quaternions (fist, corrected):", [np.round(q, 2) for q in self.fingerQuats_Fist])
-            print("Rotation angles (degrees):", self.FistAngle)
+            print("Rotation angle (degrees):", self.FistAngle)
+            print("Rotation angle delta (degrees):", 0-self.FistAngle)
             print("Rotation axis (world frame):", np.round(self.FistAxis, 3))
             print("Dot product with Splay axis:", np.dot(self.FistAxis, self.SplayAxis))
             print("--------------------------ROLL DATA--------------------------")
 
             print("Palm roll quaternion (World Frame):", np.round(self.palmQuatRoll_WorldFrame, 3))
             print("Palm roll quaternion (Calibrated Frame):", np.round(self.palmQuatRoll_CalibratedFrame, 3))
-            print("Rotation angles (degrees):", self.RollAngle)
+            print("Rotation angle (degrees):", self.RollAngle)
+            print("Rotation angle delta (degrees):", 90-self.RollAngle)
             print("Rotation axis (world frame):", np.round(self.RollAxis, 3))
             print("Dot product with Splay axis:", np.dot(self.RollAxis, self.SplayAxis))
             print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatRoll_CalibratedFrame).as_euler('xyz', degrees=True))
@@ -266,7 +269,8 @@ class Hand:
 
             print("Palm flex quaternion (World Frame):", np.round(self.palmQuatFlex_WorldFrame, 3))
             print("Palm flex quaternion (Calibrated Frame):", np.round(self.palmQuatFlex_CalibratedFrame, 3))
-            print("Rotation angles (degrees):", self.FlexAngle)
+            print("Rotation angle (degrees):", self.FlexAngle)
+            print("Rotation angle delta (degrees):", 90-self.FlexAngle)
             print("Rotation axis (world frame):", np.round(self.FlexAxis, 3))
             print("Dot product with Splay axis:", np.dot(self.FlexAxis, self.SplayAxis))
             print("Dot product with Roll axis:", np.dot(self.FlexAxis, self.RollAxis))
