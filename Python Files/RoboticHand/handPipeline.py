@@ -88,7 +88,7 @@ def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t
         write_samples("roll", roll, roll_t)
         write_samples("flex", flex, flex_t)
         write_samples("fist", fist, fist_t)
-    print(f"Calibration data saved to {filename}")
+    print(f"Calibration data saved to {filename}. Completing calibration.")
 
 
 def load_calibration_from_csv(hand, filename = "hand_calibration.csv"):
