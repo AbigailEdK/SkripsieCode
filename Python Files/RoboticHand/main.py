@@ -40,6 +40,7 @@ import os
 from bluetoothUtils import connect_ble, disconnect_ble, get_full_hand_frame_async, send_command
 from hand import Hand
 import numpy as np
+import collections
 
 # -------------------------
 # PyBullet setup
@@ -101,13 +102,37 @@ async def main():
 
     await send_command("POLL")
 
+    frame_times = collections.deque(maxlen=100)
+    last_frame_time = None
+    smoothed_freq = None
+    counter = 0
+
     try:
         while True:
             frame = await get_full_hand_frame_async()
+
             if frame is not None:
+                counter += 1
+
+                # > Measure incoming sample rate
+                now = time.perf_counter()
+                if last_frame_time is not None:
+                    dt = now - last_frame_time
+                    frame_times.append(dt)
+
+                    # > Update sample rate estimate every 5 frames
+                    if len(frame_times) > 5:
+                        avg_dt = sum(frame_times) / len(frame_times)
+                        smoothed_freq = 1.0 / avg_dt
+                        hand.update_sample_rate(smoothed_freq)
+                
+                last_frame_time = now
+                
+                # > Process frame and set joint angles in simulation
                 joint_angles = hand.frame_to_joint_angles(frame)
                 set_hand_joint_angles(joint_angles)
 
+            # > Step the simulation
             p.stepSimulation()
             await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
 

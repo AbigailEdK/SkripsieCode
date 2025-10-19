@@ -2,34 +2,38 @@ import numpy as np
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 
-def plot_axis(axis_vec):
-    # Normalize the input vector
-    axis_vec = np.array(axis_vec, dtype=float)
-    axis_vec /= np.linalg.norm(axis_vec)
+# Vectors to plot
+# world_x = np.array([1, 0, 0])
+# world_y = np.array([0, 1, 0])
+# world_z = np.array([0, 0, 1])
 
-    fig = plt.figure()
-    ax = fig.add_subplot(111, projection='3d')
+axes1 = np.array([-0.75843872,  0.43688917, -0.4836306 ])
+axes2 = np.array([-0.36571394, -0.76867015,  0.5247852 ])
+axes3 = np.array([-0.65221042,  0.71235484, -0.25917591])
 
-    # Base coordinate frame (X=red, Y=green, Z=blue)
-    origin = np.zeros(3)
-    ax.quiver(*origin, 1, 0, 0, color='r', label='X-axis', length=1)
-    ax.quiver(*origin, 0, 1, 0, color='g', label='Y-axis', length=1)
-    ax.quiver(*origin, 0, 0, 1, color='b', label='Z-axis', length=1)
+fig = plt.figure()
+ax = fig.add_subplot(111, projection='3d')
 
-    # New rotation axis (yellow)
-    ax.quiver(*origin, *axis_vec, color='y', linewidth=3, label='Rotation Axis')
+origin = np.zeros(3)
 
-    # Visual settings
-    ax.set_xlim([-1, 1])
-    ax.set_ylim([-1, 1])
-    ax.set_zlim([-1, 1])
-    ax.set_box_aspect([1,1,1])
-    ax.set_xlabel('X')
-    ax.set_ylabel('Y')
-    ax.set_zlabel('Z')
-    ax.legend()
-    plt.title(f"Rotation Axis: {np.round(axis_vec, 3)}")
-    plt.show()
+# Plot world axes in light grey
+# ax.quiver(*origin, *world_x, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World X')
+# ax.quiver(*origin, *world_y, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World Y')
+# ax.quiver(*origin, *world_z, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World Z')
 
-# Example usage
-plot_axis([-0.30415879, -0.74157512, -0.59795801])
+# Plot your three vectors
+ax.quiver(*origin, *axes1, color='r', linewidth=2, arrow_length_ratio=0.1, label='Vector 1')
+ax.quiver(*origin, *axes2, color='g', linewidth=2, arrow_length_ratio=0.1, label='Vector 2')
+ax.quiver(*origin, *axes3, color='b', linewidth=2, arrow_length_ratio=0.1, label='Vector 3')
+
+# Set axes limits and labels
+ax.set_xlim([-1, 1])
+ax.set_ylim([-1, 1])
+ax.set_zlim([-1, 1])
+ax.set_xlabel('X')
+ax.set_ylabel('Y')
+ax.set_zlabel('Z')
+ax.set_box_aspect([1,1,1])
+
+ax.legend()
+plt.show()
