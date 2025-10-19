@@ -7,9 +7,9 @@ from mpl_toolkits.mplot3d import Axes3D
 # world_y = np.array([0, 1, 0])
 # world_z = np.array([0, 0, 1])
 
-axes1 = np.array([-0.75843872,  0.43688917, -0.4836306 ])
-axes2 = np.array([-0.36571394, -0.76867015,  0.5247852 ])
-axes3 = np.array([-0.65221042,  0.71235484, -0.25917591])
+axes1 = np.array([ 0.559, -0.664,  0.497])
+axes2 = np.array([-0.49, 0.218, 0.844])
+axes3 = np.array([-0.668, -0.715, -0.203])
 
 fig = plt.figure()
 ax = fig.add_subplot(111, projection='3d')
