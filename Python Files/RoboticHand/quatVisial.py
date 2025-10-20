@@ -78,6 +78,6 @@ def plot_quaternion(quat, orig_quat=None):
     plt.show()
 # Example usage
 if __name__ == "__main__":
-    q =  [-0.111, -0.701, -0.111, -0.696]       # rotated quaternion
-    orig = [-0.778, 0.208, 0.026, 0.592]     # original frame quaternion
+    q =  [-0.227,  0.746, -0.194, -0.596]       # rotated quaternion
+    orig = [-0.109, -0.161,  0.844, -0.5  ]     # original frame quaternion
     plot_quaternion(q, orig_quat=orig)

@@ -93,6 +93,8 @@ def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t
 
 def load_calibration_from_csv(hand, filename = "hand_calibration.csv"):
     """Load calibration samples directly from a CSV and update global variables."""
+    print(f"Loading calibration data from {filename}...")
+    
     global splaySamples, fistSamples, rollSamples, flexSamples
     global splayTimes, fistTimes, rollTimes, flexTimes
 

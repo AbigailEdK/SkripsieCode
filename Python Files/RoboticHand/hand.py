@@ -1,6 +1,8 @@
 import numpy as np
 from ahrs.filters import Madgwick
 from scipy.spatial.transform import Rotation as R
+import matplotlib.pyplot as plt
+
 
 
 class Hand:
@@ -185,66 +187,84 @@ class Hand:
         self.palmAcc_Roll, self.fingerAcc_Roll = self._extract_accel(rollSamples)   
         self.palmAcc_Flex, self.fingerAcc_Flex = self._extract_accel(flexSamples)
 
-        roll_deltas = []
-        flex_deltas = []
-        beta_range = np.arange(0.01, 0.9, 0.01)
+        # > Initialise lists to hold roll and flex deltas for each beta value
+        roll_axes = []
+        flex_axes = []  
+        fist_axes = []
+        beta_range = np.arange(0.001, 0.9, 0.001)
 
+        # > Compute roll and flex deltas over range of beta values
         for beta in beta_range:
-            roll_delta, flex_delta = self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, beta)
-            roll_deltas.append(roll_delta)
-            flex_deltas.append(flex_delta)
+            # roll_delta, flex_delta, fist_delta = self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, beta, beta, beta)
+            # roll_deltas.append(roll_delta)
+            # flex_deltas.append(flex_delta)
+            # fist_deltas.append(fist_delta)
 
-        # > Find optimal beta that minimizes both roll and flex deltas
-        optimal_beta = self._find_optimal_beta(beta_range, np.array(roll_deltas), np.array(flex_deltas))
-        roll_delta, flex_delta = self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, optimal_beta)
+            roll_axis, flex_axis, fist_axis = self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, beta, beta, beta)
+
+            roll_axes.append(roll_axis)
+            flex_axes.append(flex_axis)
+            fist_axes.append(fist_axis)
+
+        # > Find optimal beta that individually minimizes both roll and flex deltas
+        optimal_beta_roll, optimal_beta_flex, optimal_beta_fist = self.find_optimal_betas(beta_range, roll_axes, flex_axes, fist_axes)
+
+        # optimal_beta_fist = 0.067
+        # optimal_beta_flex = 0.13664
+        # optimal_beta_roll = 0.3135
+
+
+        # > Run filters with optimal beta values to get final calibration data
+        roll_axis, flex_axis, fist_axis = self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, optimal_beta_roll, optimal_beta_flex, optimal_beta_fist)
 
         if self.debug:
             print("================= Calibration Data =================")
-            # print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
-            # print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
-            # print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
-            # print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
-            # print("----------------------------------------------------")
+            print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
+            print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
+            print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
+            print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
+            print("----------------------------------------------------")
 
             # for i, fname in enumerate(self.FINGER_NAMES):
             #     print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Splay:", np.round(self.fingerAcc_Splay[i], 3))
             #     print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Fist:", np.round(self.fingerAcc_Fist[i], 3)) 
+            
             print("-------------------------SPLAY DATA---------------------------")
-
             print("Palm splay quaternion:", np.round(self.palmQuatSplay_WorldFrame, 3))
             # print("Finger Quaternions (splay):", [np.round(q, 2) for q in self.fingerQuats_Splay])
-            print("Rotation angle (degrees):", self.SplayAngle)
-            print("Beta = ", optimal_beta)
+            # print("Rotation angle (degrees):", self.SplayAngle)
             print("Rotation axis (world frame):", np.round(self.SplayAxis, 3))
-            print("Dot product with Splay axis:", np.dot(self.SplayAxis, self.SplayAxis))
+            # print("Dot product with Splay axis:", np.dot(self.SplayAxis, self.SplayAxis))
+            
             print("--------------------------FIST DATA--------------------------")
-
             print("Palm fist quaternion (World Frame):", np.round(self.palmQuatFist_WorldFrame, 3))
             print("Palm fist quaternion (Calibrated Frame):", np.round(self.palmQuatFist_CalibratedFrame, 3))
             # print("Finger Quaternions (fist, corrected):", [np.round(q, 2) for q in self.fingerQuats_Fist])
-            print("Rotation angle (degrees):", self.FistAngle)
-            print("Rotation angle delta (degrees):", 0-self.FistAngle)
-            print("Rotation axis (world frame):", np.round(self.FistAxis, 3))
-            print("Dot product with Splay axis:", np.dot(self.FistAxis, self.SplayAxis))
+            # print("Rotation angle (degrees):", self.FistAngle)
+            # print("Rotation angle delta (degrees):", 0-self.FistAngle)
+            print("Fist rotation axis (calibrated frame):", np.round(self.FistAxis, 3))
+            # print("Dot product with Splay axis:", np.dot(self.FistAxis, self.SplayAxis))
+            
             print("--------------------------ROLL DATA--------------------------")
-
             print("Palm roll quaternion (World Frame):", np.round(self.palmQuatRoll_WorldFrame, 3))
             print("Palm roll quaternion (Calibrated Frame):", np.round(self.palmQuatRoll_CalibratedFrame, 3))
-            print("Rotation angle (degrees):", self.RollAngle)
-            print("Rotation angle delta (degrees):", roll_delta)
-            print("Rotation axis (world frame):", np.round(self.RollAxis, 3))
+            # print("Rotation angle (degrees):", self.RollAngle)
+            print("Optimal beta (roll):", optimal_beta_roll)
+            # print("Rotation angle delta (degrees):", roll_delta)
+            print("Roll rotation axis (calibrated frame):", np.round(self.RollAxis, 3))
             print("Dot product with Splay axis:", np.dot(self.RollAxis, self.SplayAxis))
-            print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatRoll_CalibratedFrame).as_euler('xyz', degrees=True))
+            # print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatRoll_CalibratedFrame).as_euler('xyz', degrees=True))
+            
             print("--------------------------FLEX DATA--------------------------")
-
             print("Palm flex quaternion (World Frame):", np.round(self.palmQuatFlex_WorldFrame, 3))
             print("Palm flex quaternion (Calibrated Frame):", np.round(self.palmQuatFlex_CalibratedFrame, 3))
-            print("Rotation angle (degrees):", self.FlexAngle)
-            print("Rotation angle delta (degrees):", flex_delta)
-            print("Rotation axis (world frame):", np.round(self.FlexAxis, 3))
+            # print("Rotation angle (degrees):", self.FlexAngle)
+            print("Optimal beta (flex):", optimal_beta_flex)
+            # print("Rotation angle delta (degrees):", flex_delta)
+            print("Flex rotation axis (calibrated frame):", np.round(self.FlexAxis, 3))
             print("Dot product with Splay axis:", np.dot(self.FlexAxis, self.SplayAxis))
             print("Dot product with Roll axis:", np.dot(self.FlexAxis, self.RollAxis))
-            print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatFlex_CalibratedFrame).as_euler('xyz', degrees=True))
+            # print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatFlex_CalibratedFrame).as_euler('xyz', degrees=True))
             # print("----------------------------------------------------")
                 
 
@@ -256,20 +276,22 @@ class Hand:
             # print("----------------------------------------------------")
 
 
-            # print("Palm Roll Axis (world frame):", np.round(self.RollAxis, 2))
             # print("Palm Flex Axis (world frame):", np.round(self.FlexAxis, 2))
             # print("Dot product of Roll and Flex axes:", np.dot(self.RollAxis, self.FlexAxis))
             print("=====================================================")
 
+        # self.plot_beta_combined(beta_range, np.abs(roll_deltas), np.abs(flex_deltas), np.abs(fist_deltas), optimal_beta=None, title="Beta Optimization")
+
+        self.plotHandAxes()
 
         self.calibrated = True
 
         # === RESET TO START POSITION ===
         self._reset_filters()
 
-    def _runCalibrations(self, splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, beta):
-        
-        self.madgBeta = beta
+    def _runCalibrations(self, splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, beta_roll, beta_flex, beta_fist):
+
+        self.madgBeta = beta_fist
 
         # === SPLAYED HAND ===
         # > Record quaternions for splay position in world frame
@@ -297,6 +319,7 @@ class Hand:
 
         # # > Compute full finger angle ranges with flip correction
         # self._finger_ranges_from_calibration()
+        self.madgBeta = beta_roll
 
         # === ROLLED HAND ===
         # > Record quaternions for rolled position in world frame
@@ -305,6 +328,8 @@ class Hand:
         self.palmQuatRoll_WorldFrame = self.palmQuat_WorldFrame.copy()
         self.palmQuatRoll_CalibratedFrame = self._makeRelative(self.palmQuatRoll_WorldFrame)
 
+        self.madgBeta = beta_flex
+
         # === FLEXED HAND ===
         # > Record quaternions for flexed position in world frame
         self._reset_filters()
@@ -312,11 +337,19 @@ class Hand:
         self.palmQuatFlex_WorldFrame = self.palmQuat_WorldFrame.copy()
         self.palmQuatFlex_CalibratedFrame = self._makeRelative(self.palmQuatFlex_WorldFrame)
 
+        # > Compute roll and flex axes and angles
         self._compute_Palm_Axes()
 
-        roll_delta = abs(90 - self.RollAngle)
-        flex_delta = abs(90 - self.FlexAngle)
-        return roll_delta, flex_delta
+        # # > Determine how far from perpendicular the roll and flex axes are to the splay axis
+        # roll_delta = min(abs(self.RollAngle - 90), abs(self.RollAngle + 90))
+        # flex_delta = min(abs(self.FlexAngle - 90), abs(self.FlexAngle + 90))
+        # fist_delta = abs(self.FistAngle - 0)
+
+        # print(f"Beta Roll: {beta_roll}, Roll Delta: {roll_delta}")
+        # print(f"Beta Flex: {beta_flex}, Flex Delta: {flex_delta}")
+        # print(f"Beta Fist: {beta_fist}, Fist Delta: {fist_delta}")
+
+        return self.RollAxis, self.FlexAxis, self.FistAxis
 
     # * Set the current splay position as the anchor for all other movement.
     def _setAnchors(self):
@@ -363,35 +396,147 @@ class Hand:
             # > Run filters on this sample
             self._process_packet(frame)
 
-    def _find_optimal_beta(self, beta_values, roll_deltas, flex_deltas):
-        # Smaller deltas = closer to 90°
-        r_norm = (roll_deltas - np.min(roll_deltas)) / (np.ptp(roll_deltas) + 1e-9)
-        f_norm = (flex_deltas - np.min(flex_deltas)) / (np.ptp(flex_deltas) + 1e-9)
-        combined = r_norm * r_norm + f_norm * f_norm
-        return beta_values[np.argmin(combined)]
+    def find_optimal_betas(self, beta_range, roll_axes, flex_axes, fist_axes):
+        
+        # # Convert to numpy arrays if they aren't already
+        # beta_array = np.array(beta_range)
+        # roll_array = np.array(roll_deltas)
+        # flex_array = np.array(flex_deltas)
+        # fist_array = np.array(fist_deltas)
+        
+        # # Find roll value closest to 0 (minimum absolute value)
+        # roll_abs = np.abs(roll_array)
+        # roll_idx = np.argmin(roll_abs)  # This gives the index directly
+        # beta_roll = beta_array[roll_idx]
+        
+        # # Find flex value closest to 0 (minimum absolute value)
+        # flex_abs = np.abs(flex_array)
+        # flex_idx = np.argmin(flex_abs)  # This gives the index directly
+        # beta_flex = beta_array[flex_idx]
+
+        # # Find fist value closest to 0 (minimum absolute value)
+        # fist_abs = np.abs(fist_array)
+        # fist_idx = np.argmin(fist_abs)  # This gives the index directly
+        # beta_fist = beta_array[fist_idx]
+        
+        # print(f"Best beta for roll: {beta_roll:.3f} (roll = {roll_array[roll_idx]:.3f}°)")
+        # print(f"Best beta for flex: {beta_flex:.3f} (flex = {flex_array[flex_idx]:.3f}°)")
+        # print(f"Best beta for fist: {beta_fist:.3f} (fist = {fist_array[fist_idx]:.3f}°)")
+
+        beta_roll = 0
+        beta_flex = 0
+        beta_fist = 0
+
+        # Compute all dot products
+        roll_dots = [np.dot(axis, self.SplayAxis) for axis in roll_axes]
+        flex_dots = [np.dot(axis, self.SplayAxis) for axis in flex_axes]
+        fist_dots = [np.dot(axis, self.SplayAxis) for axis in fist_axes]
+
+        # Find betas with closest matches
+        beta_roll = beta_range[np.argmin(np.abs(roll_dots))]           # closest to 0
+        beta_flex = beta_range[np.argmin(np.abs(flex_dots))]           # closest to 0
+        beta_fist = beta_range[np.argmin(np.abs(np.array(fist_dots) - 1))]  # closest to 1
+
+        print(f"Best beta for roll: {beta_roll:.3f}")
+        print(f"Best beta for flex: {beta_flex:.3f}")
+        print(f"Best beta for fist: {beta_fist:.3f}")
+
+        self.plot_DotProducts(beta_range, roll_dots, flex_dots, fist_dots)
+ 
+        return beta_roll, beta_flex, beta_fist
+
+    def plot_DotProducts(self, beta_range, roll_dots, flex_dots, fist_dots):
+        # Plot
+        plt.figure(figsize=(8, 5))
+        plt.plot(beta_range, roll_dots, label='Roll ⋅ Splay')
+        plt.plot(beta_range, flex_dots, label='Flex ⋅ Splay')
+        plt.plot(beta_range, fist_dots, label='Fist ⋅ Splay')
+
+        # # Highlight closest values
+        # plt.axvline(beta_roll, color='r', linestyle='--', label=f'β_roll ≈ {beta_roll:.3f}')
+        # plt.axvline(beta_flex, color='g', linestyle='--', label=f'β_flex ≈ {beta_flex:.3f}')
+        # plt.axvline(beta_fist, color='b', linestyle='--', label=f'β_fist ≈ {beta_fist:.3f}')
+
+        plt.xlabel('β')
+        plt.ylabel('Dot Product with Splay Axis')
+        plt.title('Dot Product vs. β')
+        plt.legend()
+        plt.grid(True)
+        plt.show()
+
+    def plot_beta_combined(self, beta_range, roll_deltas, flex_deltas, fist_deltas, optimal_beta=None, title="Beta Optimization"):
+        """
+        Plot both roll and flex deltas on the same graph
+        """
+        
+        beta_array = np.array(beta_range)
+        roll_array = np.array(roll_deltas)
+        flex_array = np.array(flex_deltas)
+        fist_array = np.array(fist_deltas)
+        
+        plt.figure(figsize=(12, 6))
+        
+        # Plot both series
+        plt.plot(beta_array, roll_array, 'b-', linewidth=2, label='Roll Delta')
+        plt.plot(beta_array, flex_array, 'g-', linewidth=2, label='Flex Delta')
+        plt.plot(beta_array, fist_array, 'r-', linewidth=2, label='Fist Delta')
+        
+        # Mark optimal beta if provided
+        if optimal_beta is not None:
+            idx_optimal = np.argmin(np.abs(beta_array - optimal_beta))
+            plt.axvline(x=optimal_beta, color='r', linestyle='--', linewidth=2, 
+                    label=f'Optimal beta = {optimal_beta:.3f}')
+            plt.plot(optimal_beta, roll_array[idx_optimal], 'bo', markersize=8, 
+                    label=f'Roll = {roll_array[idx_optimal]:.3f}°')
+            plt.plot(optimal_beta, flex_array[idx_optimal], 'go', markersize=8, 
+                    label=f'Flex = {flex_array[idx_optimal]:.3f}°')
+            plt.plot(optimal_beta, fist_array[idx_optimal], 'ro', markersize=8, 
+                    label=f'Fist = {fist_array[idx_optimal]:.3f}°')
+        
+        plt.xlabel('Beta Value', fontsize=12)
+        plt.ylabel('Delta from ±90°', fontsize=12)
+        plt.title(title, fontsize=14)
+        plt.grid(True, alpha=0.3)
+        plt.legend()
+        plt.tight_layout()
+        plt.show()
 
     # * Compute Roll and Flex axes from calibrated palm quaternions.
     def _compute_Palm_Axes(self):
         """Compute palm roll and flex axes from calibrated poses."""
-        
-        # All in WORLD frame
-        q_splay = self.palmQuatSplay_WorldFrame
-        q_roll = self.palmQuatRoll_WorldFrame
-        q_flex = self.palmQuatFlex_WorldFrame
-        q_fist = self.palmQuatFist_WorldFrame
-        
-        # Compute axes (these will be in world frame)
-        self.RollAxis, self.RollAngle = self._quat_rel(q_splay, q_roll)
-        self.FlexAxis, self.FlexAngle = self._quat_rel(q_splay, q_flex)
-        self.FistAxis, self.FistAngle = self._quat_rel(q_splay, q_fist)
-        self.SplayAxis, self.SplayAngle = self._quat_rel(q_splay, q_splay)
-        
+
+        self._compute_SplayAxis()
+        # self._compute_FistAxis()
+        self._compute_RollAxis()
+        self._compute_FlexAxis()
+
         # Orthonormalize the axes
-        axes = np.stack([self.RollAxis, self.FlexAxis, self.SplayAxis], axis=0)
-        Q, _ = np.linalg.qr(axes.T)  # ✅ Transpose for correct QR
-        self.RollAxis = Q[:, 0]
-        self.FlexAxis = Q[:, 1]
-        self.SplayAxis = Q[:, 2]
+        # axes = np.stack([self.RollAxis, self.FlexAxis, self.SplayAxis], axis=0)
+        # Q, _ = np.linalg.qr(axes.T)  # ✅ Transpose for correct QR
+        # self.RollAxis = Q[:, 0]
+        # self.FlexAxis = Q[:, 1]
+        # self.SplayAxis = Q[:, 2]
+
+    def _compute_SplayAxis(self):
+        q_splay = self.palmQuatSplay_WorldFrame
+        self.SplayAxis, self.SplayAngle = self._quat_rel(q_splay, q_splay)
+    
+    # def _compute_FistAxis(self):
+    #     q_splay = self.palmQuatSplay_WorldFrame
+    #     q_fist = self.palmQuatFist_CalibratedFrame
+    #     self.FistAxis, self.FistAngle = self._quat_rel(q_splay, q_fist)
+    
+    def _compute_RollAxis(self):
+        q_splay = self.palmQuatSplay_WorldFrame
+        q_roll = self.palmQuatRoll_CalibratedFrame
+        self.RollAxis, self.RollAngle = self._quat_rel(q_splay, q_roll)
+
+    def _compute_FlexAxis(self):
+        q_splay = self.palmQuatSplay_WorldFrame
+        q_flex = self.palmQuatFlex_CalibratedFrame
+        self.FlexAxis, self.FlexAngle = self._quat_rel(q_splay, q_flex)
+
+
 
     def _average_to_euler(self, samples):
         """Convert averaged frame samples to Euler angles."""
@@ -703,7 +848,7 @@ class Hand:
                 self.palmQuat_WorldFrame, gyr, acc
             )
         else:
-            self.palmQuat_WorldFrame = self.madgwickPalm.updateAHRS(
+            self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(
                 self.palmQuat_WorldFrame, gyr, acc
             )
         
@@ -1115,3 +1260,35 @@ class Hand:
         print(f"Current twist angle: {np.degrees(twist):.1f}°")
         print(f"Normalized flexion: {(twist / self.finger_max_angles[i]):.2f}")
         print(f"{'='*60}\n")
+
+    def plotHandAxes(self):
+        axes1 = self.SplayAxis
+        axes2 = self.RollAxis
+        axes3 = self.FlexAxis
+
+        fig = plt.figure()
+        ax = fig.add_subplot(111, projection='3d')
+
+        origin = np.zeros(3)
+
+        # Plot world axes in light grey
+        # ax.quiver(*origin, *world_x, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World X')
+        # ax.quiver(*origin, *world_y, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World Y')
+        # ax.quiver(*origin, *world_z, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World Z')
+
+        # Plot your three vectors
+        ax.quiver(*origin, *axes1, color='r', linewidth=2, arrow_length_ratio=0.1, label='Splay Axis')
+        ax.quiver(*origin, *axes2, color='g', linewidth=2, arrow_length_ratio=0.1, label='Roll Axis')
+        ax.quiver(*origin, *axes3, color='b', linewidth=2, arrow_length_ratio=0.1, label='Flex Axis')
+
+        # Set axes limits and labels
+        ax.set_xlim([-1, 1])
+        ax.set_ylim([-1, 1])
+        ax.set_zlim([-1, 1])
+        ax.set_xlabel('X')
+        ax.set_ylabel('Y')
+        ax.set_zlabel('Z')
+        ax.set_box_aspect([1,1,1])
+
+        ax.legend()
+        plt.show()
