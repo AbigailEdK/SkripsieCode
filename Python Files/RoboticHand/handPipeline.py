@@ -59,22 +59,28 @@ async def run_calibration(hand):
     )
     print("Fist position recorded.")
 
+    moveSamples, moveTimes = await calibrate_position(
+        "Calibrating movement data. Move hand slowly through full range of motion.", command="CALIB2"
+    )
+    print("Movement data recorded.")
+
     # Save all samples to CSV
     save_calibration_to_csv(
         CSV_FILENAME,
         splaySamples, splayTimes,
         fistSamples, fistTimes,
         rollSamples, rollTimes,
-        flexSamples, flexTimes
+        flexSamples, flexTimes,
+        moveSamples, moveTimes
     )
 
-    hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
+    hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
 
     print("Calibration complete.")
     return hand
 
 
-def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t, flex, flex_t):
+def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t, flex, flex_t, move, move_t):
     """Save all calibration samples to a CSV file."""
     with open(filename, mode='w', newline='') as f:
         writer = csv.writer(f)
@@ -88,6 +94,7 @@ def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t
         write_samples("roll", roll, roll_t)
         write_samples("flex", flex, flex_t)
         write_samples("fist", fist, fist_t)
+        write_samples("move", move, move_t)
     print(f"Calibration data saved to {filename}. Completing calibration.")
 
 
@@ -95,13 +102,14 @@ def load_calibration_from_csv(hand, filename = "hand_calibration.csv"):
     """Load calibration samples directly from a CSV and update global variables."""
     print(f"Loading calibration data from {filename}...")
     
-    global splaySamples, fistSamples, rollSamples, flexSamples
-    global splayTimes, fistTimes, rollTimes, flexTimes
+    global splaySamples, fistSamples, rollSamples, flexSamples, moveSamples
+    global splayTimes, fistTimes, rollTimes, flexTimes, moveTimes
 
     splaySamples, splayTimes = [], []
     fistSamples, fistTimes = [], []
     rollSamples, rollTimes = [], []
     flexSamples, flexTimes = [], []
+    moveSamples, moveTimes = [], []
 
     with open(filename, mode='r') as f:
         reader = csv.DictReader(f)
@@ -121,13 +129,17 @@ def load_calibration_from_csv(hand, filename = "hand_calibration.csv"):
             elif name == "fist":
                 fistSamples.append(sample)
                 fistTimes.append(t)
+            elif name == "move":
+                moveSamples.append(sample)
+                moveTimes.append(t)
 
     # Convert to numpy arrays
     splaySamples, splayTimes = np.array(splaySamples), np.array(splayTimes)
     rollSamples, rollTimes = np.array(rollSamples), np.array(rollTimes)
     flexSamples, flexTimes = np.array(flexSamples), np.array(flexTimes)
     fistSamples, fistTimes = np.array(fistSamples), np.array(fistTimes)
+    moveSamples, moveTimes = np.array(moveSamples), np.array(moveTimes)
 
-    hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
+    hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
 
     return hand
