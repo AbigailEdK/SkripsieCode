@@ -73,9 +73,7 @@ class Hand:
         self.madgwickFingers = [Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta) for _ in range(5)]
         
         # > Test filters for beta tuning
-        self.madgwickTest1 = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
-        self.madgwickTest2 = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
-        self.madgwickTest3 = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
+        self.madgwickTest = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
 
         # === STATE VARIABLES ===
         self.euler = [np.zeros(3)] * 6
@@ -114,6 +112,10 @@ class Hand:
         self.FistPosEuler = [None] * 6
         self.calibrated = False
         self.firstRun = True
+        self.firstRunTest = True
+
+        # > Test filters for beta tuning
+        self.testQuat_WorldFrame = np.array([1, 0, 0, 0], dtype=np.float64)
 
         # > Palm axis calibration variables
         self.palmQuatSplay_WorldFrame = np.array([1, 0, 0, 0], dtype=np.float64)
@@ -150,7 +152,8 @@ class Hand:
         # Reset finger filters
         self.madgwickFingers = [Madgwick(beta = self.madgBeta, frequency=self.sample_rate, zeta=self.madgZeta) for _ in range(5)]
         self.fingerQuats_WorldFrame = [np.array([0, 0, 0, 1], dtype=np.float64) for _ in range(5)]
-        
+
+        self.firstRun = True
         # if self.debug:
         #     print("Filters reset to identity")
 
@@ -192,7 +195,7 @@ class Hand:
         self.palmAcc_Roll, self.fingerAcc_Roll = self._extract_accel(rollSamples)   
         self.palmAcc_Flex, self.fingerAcc_Flex = self._extract_accel(flexSamples)
 
-        self.madgBeta = self._tune_beta_advanced(self, splaySamples, splayTimes, moveSamples, moveTimes)
+        self.madgBeta = self._tune_beta_advanced(splaySamples, splayTimes, moveSamples, moveTimes)
 
         # > Run filters with optimal beta values to get final calibration data
         self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
@@ -339,9 +342,12 @@ class Hand:
         rot_current = R.from_quat(q_curr)
         rot_new = self.palmQuat_Calibrated_RotObj_inv * rot_current 
         return rot_new.as_quat()
+
     
     # * Process calibration samples with their corresponding timestamps.
-    def _processSamples(self, samples, timestamps):
+    # * Takes in a list of samples and their timestamps, updates filters accordingly, 
+    # * divides them into frames, and processes each individually.
+    def _processSamples(self, samples, timestamps, runtype="Normal"):
         for i, frame in enumerate(samples):
             if i == 0:
                 dt = 0.0
@@ -355,75 +361,44 @@ class Hand:
             for f in self.madgwickFingers:
                 f.Dt = dt
 
-            # > Run filters on this sample
-            self._process_packet(frame)
+            # > Run filters on this frame
+            self._process_packet(frame, runtype)
 
-    def _tune_beta_advanced(self, stationary_data, motion_data):
+    def _tune_beta_advanced(self, stationary_data, stationary_timestamps, motion_data, motion_timestamps):
         """
         Test β on both stationary and motion data
         """
-        beta_candidates = np.arange(0.01, 0.25, 0.02)
+        beta_candidates = np.arange(0.01, 0.9, 0.01)
         results = []
 
-        # todo Finish setting up test filter methods
-        
         for beta in beta_candidates:
-            # Test 1: Convergence speed (stationary data)
-            filter = self.madgwickTest1
-            
-            convergence_time = 0
-            initial_quat = None
-            converged = False
-            
-            for i, (gyro, accel, mag) in enumerate(stationary_data):
-                filter.update(gyro, accel, mag)
-                
-                if i == 10:  # Reference after a few samples
-                    initial_quat = filter.quaternion.copy()
-                
-                if i > 10 and not converged:
-                    # Check if converged (quaternion stops changing)
-                    quat_diff = np.linalg.norm(filter.quaternion - initial_quat)
-                    if quat_diff < 0.01:  # Threshold for "converged"
-                        convergence_time = i - 10
-                        converged = True
-            
-            # Test 2: Stability (variance during stationary)
-            quaternions = []
-            filter = self.madgwickTest2
-            
-            for gyro, accel, mag in stationary_data[-100:]:  # Last 100 samples
-                filter.update(gyro, accel, mag)
-                quaternions.append(filter.quaternion.copy())
-            
-            stability = np.mean(np.var(np.array(quaternions), axis=0))
-            
-            # Test 3: Response during motion (shouldn't lag too much)
-            filter = self.madgwickTest3
-            
-            # Initialize with stationary
-            for gyro, accel, mag in stationary_data[:50]:
-                filter.update(gyro, accel, mag)
-            
-            # Now process motion
-            lag_score = 0
-            for i, (gyro, accel, mag) in enumerate(motion_data):
-                prev_quat = filter.quaternion.copy()
-                filter.update(gyro, accel, mag)
-                
-                # Gyro gives us expected rotation
-                expected_rotation = np.linalg.norm(gyro) * (1/100)  # Crude estimate
-                actual_rotation = 2 * np.arccos(np.clip(np.dot(prev_quat, filter.quaternion), -1, 1))
-                
-                # If actual << expected, filter is lagging
-                if expected_rotation > 0.01:  # Only count significant motions
-                    lag_score += abs(actual_rotation - expected_rotation)
+            self.betaTest = beta
+
+            # > Test 1: Convergence speed (stationary data)
+            self._reset_TestFilter()
+            self.testCounter = 0
+            self.convergenceTime = 0
+            self.converged = False
+            self._processSamples(stationary_data, stationary_timestamps, "ConvergenceTest")
+
+            # > Test 2: Stability (variance during stationary)
+            self._reset_TestFilter()
+            self.stabilityQuaternions = []
+            self._processSamples(stationary_data[-100:], stationary_timestamps, "StabilityTest")
+            stability = np.mean(np.var(np.array(self.stabilityQuaternions), axis=0))
+
+            # > Test 3: Response during motion (shouldn't lag too much)
+            self._reset_TestFilter()
+            self.lagScore = 0
+            # Initialize with stationary data
+            self._processSamples(stationary_data[:50], stationary_timestamps, "LagTestInit")
+            self._processSamples(motion_data, motion_timestamps, "LagTest")
             
             results.append({
                 'beta': beta,
-                'convergence_time': convergence_time if converged else 999,
+                'convergence_time': self.convergenceTime if self.converged else 999,
                 'stability': stability,
-                'lag_score': lag_score,
+                'lag_score': self.lagScore,
             })
         
         # Analyze results
@@ -434,11 +409,12 @@ class Hand:
                 0.4 * (r['stability'] * 1000) +         # Scale up
                 0.3 * (r['lag_score'] / 10)             # Normalize
             )
+
+            if self.debug:
+                print(f"Beta: {r['beta']:.3f} | Convergence: {r['convergence_time']:.1f} | Stability: {r['stability']:.6f} | Lag Score: {r['lag_score']:.3f} | Combined Score: {r['score']:.3f}")
         
         best = min(results, key=lambda x: x['score'])
         return best['beta']
-
-  
 
     # * Compute Roll and Flex axes from calibrated palm quaternions.
     def _compute_Palm_Axes(self):
@@ -519,7 +495,7 @@ class Hand:
     # ------------------ SENSOR PROCESSING ------------------
     # -------------------------------------------------------
     # * Update Madgwick filters with new sensor data.
-    def _process_packet(self, frame):
+    def _process_packet(self, frame, runtype="Normal"):
         """Validate and process one raw sensor data frame."""
         try:
             P, fingers = self._unwrap_packet(frame)
@@ -528,7 +504,10 @@ class Hand:
                     print("Invalid palm data")
                 return
 
-            self._update_madgwick(P, fingers)
+            if not self.calibrated:
+                self._update_TestFilter(P, runtype)
+            else:
+                self._update_madgwick(P, fingers)
 
         except Exception as e:
             if self.debug:
@@ -760,6 +739,75 @@ class Hand:
                 self.fingerQuats_WorldFrame[i][3],  # z
                 self.fingerQuats_WorldFrame[i][0],  # w
             ])
+
+    def _update_TestFilter(self, palmRaw, runtype):
+        """
+        Update test Madgwick filter with new sensor data during calibration phase.
+        """
+        # > Convert to Madgwick format [w,x,y,z]
+        if not self.firstRunTest:
+            self._scipy_to_madgwick()
+        
+        # > Update palm
+        acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
+        if np.linalg.norm(mag) < 0.1 or np.linalg.norm(mag) > 2:
+            self.testQuat_WorldFrame = self.madgwickTest.updateIMU(
+                self.testQuat_WorldFrame, gyr, acc
+            )
+        else:
+            self.testQuat_WorldFrame = self.madgwickTest.updateMARG(
+                self.testQuat_WorldFrame, gyr, acc, mag
+            )
+        
+        # > Convert back to SciPy format [x,y,z,w]
+        self._madgwick_to_scipy()
+
+        if runtype == "ConvergenceTest":
+            self.testCounter += 1
+            
+            if self.debug and self.testCounter <= 15:
+                print(f"    ConvergenceTest: counter={self.testCounter}, quat={self.testQuat_WorldFrame}")
+
+            if self.testCounter == 10:
+                self.InitialQuat = self.testQuat_WorldFrame.copy()
+                if self.debug:
+                    print(f"    ✓ Reference quaternion set at sample 10: {self.InitialQuat}")
+
+            elif self.testCounter > 10 and not self.converged:
+                dot_product = np.clip(np.dot(self.testQuat_WorldFrame, self.InitialQuat), -1, 1)
+                angular_diff_rad = 2 * np.arccos(np.abs(dot_product))
+                angular_diff_deg = np.rad2deg(angular_diff_rad)
+                
+                # Use 1.0 degree instead of 0.01 degree
+                if angular_diff_deg < 1.0:  # ✅ Achievable with your noisy data
+                    self.convergenceTime = self.testCounter - 10
+                    self.converged = True
+
+        if runtype == "StabilityTest":
+            self.stabilityQuaternions.append(self.testQuat_WorldFrame.copy())
+
+        if runtype == "LagTestInit":
+            self.prevQuat = self.testQuat_WorldFrame.copy()
+
+        if runtype == "LagTest":
+            # Gyro gives us expected rotation
+            expected_rotation = np.linalg.norm(gyr) * (1/100)  # Crude estimate
+            dot_product = np.clip(np.dot(self.prevQuat, self.testQuat_WorldFrame), -1, 1)
+            actual_rotation = 2 * np.arccos(np.abs(dot_product))  # Use absolute value
+
+            # If actual << expected, filter is lagging
+            if expected_rotation > 0.01:  # Only count significant motions
+                self.lagScore += abs(actual_rotation - expected_rotation)
+            
+            self.prevQuat = self.testQuat_WorldFrame.copy()
+
+        self.firstRunTest = False
+
+    def _reset_TestFilter(self):
+        """Reset test Madgwick filter."""
+        self.madgwickTest = Madgwick(beta=self.betaTest, dt=1/100)
+        self.testQuat_WorldFrame = np.array([1.0, 0.0, 0.0, 0.0])  # Identity quaternion
+        self.firstRunTest = True
 
     # * Update Madgwick filters with new sensor data and update all quaternions.
     def _update_madgwick(self, palmRaw, fingersRaw):
