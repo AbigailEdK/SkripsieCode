@@ -65,15 +65,17 @@ class Hand:
         # === SCALING ===
         self.wrist_scale = 0.015
         self.finger_scale = 0.01
-        self.madgBeta = 0.31  # Madgwick filter gain
-        self.madgZeta = 0.01  # Madgwick filter zeta
+        self.madgBeta = 0.15  # Madgwick filter gain
+        self.madgZeta = 0.08  # Madgwick filter zeta
+        self.betaTest = 0.15  # For beta tuning
+        self.zetaTest = 0.08  # For zeta tuning
 
         # === FILTERS ===
         self.madgwickPalm = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
         self.madgwickFingers = [Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta) for _ in range(5)]
         
         # > Test filters for beta tuning
-        self.madgwickTest = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
+        self.madgwickTest = Madgwick(beta=self.betaTest, frequency=sample_rate, zeta=self.zetaTest)
 
         # === STATE VARIABLES ===
         self.euler = [np.zeros(3)] * 6
@@ -141,70 +143,75 @@ class Hand:
     # --------------------- CALIBRATION ---------------------
     # -------------------------------------------------------
     # * Calibrate splay and fist positions, with flip correction, to compute max finger angles and twist axes.
-    def calibrate(self, splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes):
+    def calibrate(self, splaySamples, splayTimes, moveSamples, moveTimes):
+    # def calibrate(self, splaySamples, splayTimes):
 
         # === EXTRACT ACCEL DATA ===
         # > Extract average accelerometer data for palm and fingers for flip detection in fingers and palm
         self.palmAcc_Splay, self.fingerAcc_Splay = self._extract_accel(splaySamples) 
-        self.palmAcc_Fist, self.fingerAcc_Fist = self._extract_accel(fistSamples) 
-        self.palmAcc_Roll, self.fingerAcc_Roll = self._extract_accel(rollSamples)   
-        self.palmAcc_Flex, self.fingerAcc_Flex = self._extract_accel(flexSamples)
+        # self.palmAcc_Fist, self.fingerAcc_Fist = self._extract_accel(fistSamples) 
+        # self.palmAcc_Roll, self.fingerAcc_Roll = self._extract_accel(rollSamples)   
+        # self.palmAcc_Flex, self.fingerAcc_Flex = self._extract_accel(flexSamples)
 
         # === OPTIMIZE BETA ===
         # > Find optimal beta for convergence, stability, and lag
         self.madgBeta = self._tune_beta_advanced(splaySamples, splayTimes, moveSamples, moveTimes)
+        self.betaTest = self.madgBeta
+        self.madgZeta = self._tune_zeta(splaySamples, splayTimes)
+        self._plotBetaZetaTuning(self.BetaTuningResults)
 
         # > Run filters with optimal beta value to get final calibration data
-        self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
+        # self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
+        self._runCalibrations(splaySamples, splayTimes)
 
         # === PRINT CALIBRATION DATA ===
         if self.debug:
             print("================= Calibration Data =================")
             print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
-            print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
-            print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
-            print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
+            # print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
+            # print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
+            # print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
             print("----------------------------------------------------")
 
             # for i, fname in enumerate(self.FINGER_NAMES):
             #     print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Splay:", np.round(self.fingerAcc_Splay[i], 3))
             #     print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Fist:", np.round(self.fingerAcc_Fist[i], 3)) 
             
-            print("-------------------------SPLAY DATA---------------------------")
-            print("Palm splay quaternion:", np.round(self.palmQuatSplay_WorldFrame, 3))
+            # print("-------------------------SPLAY DATA---------------------------")
+            # print("Palm splay quaternion:", np.round(self.palmQuatSplay_WorldFrame, 3))
             # print("Finger Quaternions (splay):", [np.round(q, 2) for q in self.fingerQuats_Splay])
             # print("Rotation angle (degrees):", self.SplayAngle)
-            print("Rotation axis (world frame):", np.round(self.SplayAxis, 3))
+            # print("Rotation axis (world frame):", np.round(self.SplayAxis, 3))
             # print("Dot product with Splay axis:", np.dot(self.SplayAxis, self.SplayAxis))
             
-            print("--------------------------FIST DATA--------------------------")
-            print("Palm fist quaternion (World Frame):", np.round(self.palmQuatFist_WorldFrame, 3))
-            print("Palm fist quaternion (Calibrated Frame):", np.round(self.palmQuatFist_CalibratedFrame, 3))
+            # print("--------------------------FIST DATA--------------------------")
+            # print("Palm fist quaternion (World Frame):", np.round(self.palmQuatFist_WorldFrame, 3))
+            # print("Palm fist quaternion (Calibrated Frame):", np.round(self.palmQuatFist_CalibratedFrame, 3))
             # print("Finger Quaternions (fist, corrected):", [np.round(q, 2) for q in self.fingerQuats_Fist])
             # print("Rotation angle (degrees):", self.FistAngle)
             # print("Rotation angle delta (degrees):", 0-self.FistAngle)
-            print("Fist rotation axis (calibrated frame):", np.round(self.FistAxis, 3))
+            # print("Fist rotation axis (calibrated frame):", np.round(self.FistAxis, 3))
             # print("Dot product with Splay axis:", np.dot(self.FistAxis, self.SplayAxis))
             
-            print("--------------------------ROLL DATA--------------------------")
-            print("Palm roll quaternion (World Frame):", np.round(self.palmQuatRoll_WorldFrame, 3))
-            print("Palm roll quaternion (Calibrated Frame):", np.round(self.palmQuatRoll_CalibratedFrame, 3))
+            # print("--------------------------ROLL DATA--------------------------")
+            # print("Palm roll quaternion (World Frame):", np.round(self.palmQuatRoll_WorldFrame, 3))
+            # print("Palm roll quaternion (Calibrated Frame):", np.round(self.palmQuatRoll_CalibratedFrame, 3))
             # print("Rotation angle (degrees):", self.RollAngle)
-            print("Optimal beta (roll):", optimal_beta_roll)
+            # print("Optimal beta (roll):", optimal_beta_roll)
             # print("Rotation angle delta (degrees):", roll_delta)
-            print("Roll rotation axis (calibrated frame):", np.round(self.RollAxis, 3))
-            print("Dot product with Splay axis:", np.dot(self.RollAxis, self.SplayAxis))
+            # print("Roll rotation axis (calibrated frame):", np.round(self.RollAxis, 3))
+            # print("Dot product with Splay axis:", np.dot(self.RollAxis, self.SplayAxis))
             # print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatRoll_CalibratedFrame).as_euler('xyz', degrees=True))
             
-            print("--------------------------FLEX DATA--------------------------")
-            print("Palm flex quaternion (World Frame):", np.round(self.palmQuatFlex_WorldFrame, 3))
-            print("Palm flex quaternion (Calibrated Frame):", np.round(self.palmQuatFlex_CalibratedFrame, 3))
+            # print("--------------------------FLEX DATA--------------------------")
+            # print("Palm flex quaternion (World Frame):", np.round(self.palmQuatFlex_WorldFrame, 3))
+            # print("Palm flex quaternion (Calibrated Frame):", np.round(self.palmQuatFlex_CalibratedFrame, 3))
             # print("Rotation angle (degrees):", self.FlexAngle)
-            print("Optimal beta (flex):", optimal_beta_flex)
+            # print("Optimal beta (flex):", optimal_beta_flex)
             # print("Rotation angle delta (degrees):", flex_delta)
-            print("Flex rotation axis (calibrated frame):", np.round(self.FlexAxis, 3))
-            print("Dot product with Splay axis:", np.dot(self.FlexAxis, self.SplayAxis))
-            print("Dot product with Roll axis:", np.dot(self.FlexAxis, self.RollAxis))
+            # print("Flex rotation axis (calibrated frame):", np.round(self.FlexAxis, 3))
+            # print("Dot product with Splay axis:", np.dot(self.FlexAxis, self.SplayAxis))
+            # print("Dot product with Roll axis:", np.dot(self.FlexAxis, self.RollAxis))
             # print("Roll, Yaw, Pitch angles (degrees):", R.from_quat(self.palmQuatFlex_CalibratedFrame).as_euler('xyz', degrees=True))
             # print("----------------------------------------------------")
                 
@@ -219,16 +226,16 @@ class Hand:
 
             # print("Palm Flex Axis (world frame):", np.round(self.FlexAxis, 2))
             # print("Dot product of Roll and Flex axes:", np.dot(self.RollAxis, self.FlexAxis))
-            print("=====================================================")
+            # print("=====================================================")
 
         # self.plot_beta_combined(beta_range, np.abs(roll_deltas), np.abs(flex_deltas), np.abs(fist_deltas), optimal_beta=None, title="Beta Optimization")
 
         self.calibrated = True
 
-        # === RESET TO START POSITION ===
-        self._reset_filters()
+        
 
-    def _runCalibrations(self, splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes):
+    # def _runCalibrations(self, splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes):
+    def _runCalibrations(self, splaySamples, splayTimes):
 
         # === SPLAYED HAND ===
         self._reset_filters()
@@ -241,44 +248,45 @@ class Hand:
         # > Define splay position as the anchor for all other movement
         self._setAnchors()  
 
-        # === FIST HAND ===
-        self._reset_filters()
+        # # === FIST HAND ===
+        # self._reset_filters()
 
-        # > Record quaternions for fist position in world frame
-        self._processSamples(fistSamples, fistTimes)
-        self.palmQuatFist_WorldFrame = self.palmQuat_WorldFrame.copy()
-        self.palmQuatFist_CalibratedFrame = self._makeRelative(self.palmQuatFist_WorldFrame)
+        # # > Record quaternions for fist position in world frame
+        # self._processSamples(fistSamples, fistTimes)
+        # self.palmQuatFist_WorldFrame = self.palmQuat_WorldFrame.copy()
+        # self.palmQuatFist_CalibratedFrame = self._makeRelative(self.palmQuatFist_WorldFrame)
 
-        # todo Note finger quaternions for finger rotation axes
+        # # todo Note finger quaternions for finger rotation axes
         
-        # #  Detect and correct flipped fingers using accelerometer data
-        # self.fingerQuats_Fist, flips = self.detect_and_correct_flips(
-        #     finger_accel_splay=self.fingerAcc_Splay,
-        #     finger_accel_fist=self.fingerAcc_Fist,
-        #     finger_quats=self.fingerQuats_Fist
-        #     )
+        # # #  Detect and correct flipped fingers using accelerometer data
+        # # self.fingerQuats_Fist, flips = self.detect_and_correct_flips(
+        # #     finger_accel_splay=self.fingerAcc_Splay,
+        # #     finger_accel_fist=self.fingerAcc_Fist,
+        # #     finger_quats=self.fingerQuats_Fist
+        # #     )
 
-        # #  Compute full finger angle ranges with flip correction
-        # self._finger_ranges_from_calibration()
+        # # #  Compute full finger angle ranges with flip correction
+        # # self._finger_ranges_from_calibration()
 
-        # === ROLLED HAND ===
-        self._reset_filters()
+        # # === ROLLED HAND ===
+        # self._reset_filters()
 
-        # > Record quaternions for rolled position in world frame
-        self._processSamples(rollSamples, rollTimes)
-        self.palmQuatRoll_WorldFrame = self.palmQuat_WorldFrame.copy()
-        self.palmQuatRoll_CalibratedFrame = self._makeRelative(self.palmQuatRoll_WorldFrame)
+        # # > Record quaternions for rolled position in world frame
+        # self._processSamples(rollSamples, rollTimes)
+        # self.palmQuatRoll_WorldFrame = self.palmQuat_WorldFrame.copy()
+        # self.palmQuatRoll_CalibratedFrame = self._makeRelative(self.palmQuatRoll_WorldFrame)
 
-        # === FLEXED HAND ===
-        self._reset_filters()
+        # # === FLEXED HAND ===
+        # self._reset_filters()
 
-        # > Record quaternions for flexed position in world frame
-        self._processSamples(flexSamples, flexTimes)
-        self.palmQuatFlex_WorldFrame = self.palmQuat_WorldFrame.copy()
-        self.palmQuatFlex_CalibratedFrame = self._makeRelative(self.palmQuatFlex_WorldFrame)
+        # # > Record quaternions for flexed position in world frame
+        # self._processSamples(flexSamples, flexTimes)
+        # self.palmQuatFlex_WorldFrame = self.palmQuat_WorldFrame.copy()
+        # self.palmQuatFlex_CalibratedFrame = self._makeRelative(self.palmQuatFlex_WorldFrame)
 
-        # # Compute roll and flex axes and angles
-        # self._compute_Palm_Axes()
+        # === RESET TO START POSITION ===
+        # self._reset_filters()
+        # self._processSamples(splaySamples, splayTimes) # Reset to splay position after calibration
 
     # * Set the current splay position as the anchor for all other movement.
     def _setAnchors(self):
@@ -314,9 +322,12 @@ class Hand:
                     continue  # skip invalid intervals
 
             # > Set filter dts before processing this sample
-            self.madgwickPalm.Dt = dt
-            for f in self.madgwickFingers:
-                f.Dt = dt
+            if not self.calibrated:
+                self.madgwickTest.Dt = dt
+            else:
+                self.madgwickPalm.Dt = dt
+                for f in self.madgwickFingers:
+                    f.Dt = dt
 
             # > Run filters on this frame
             self._process_packet(frame, runtype)
@@ -326,7 +337,7 @@ class Hand:
         # | Returns the beta value that optimally balances these factors, set at calibration time.
     def _tune_beta_advanced(self, stationary_data, stationary_timestamps, motion_data, motion_timestamps):
         beta_candidates = np.arange(0.01, 0.9, 0.01)
-        results = []
+        self.BetaTuningResults = []
 
         for beta in beta_candidates:
             self.betaTest = beta
@@ -352,28 +363,165 @@ class Hand:
             
             self._processSamples(stationary_data[:50], stationary_timestamps, "LagTestInit") # Initialize with stationary data
             self._processSamples(motion_data, motion_timestamps, "LagTest") # Process motion data
-            
-            results.append({
+
+            self.BetaTuningResults.append({
                 'beta': beta,
                 'convergence_time': self.convergenceTime if self.converged else 999,
                 'stability': stability,
                 'lag_score': self.lagScore,
             })
+
+        results = self.BetaTuningResults
+
+        # Extract each feature
+        convergence = np.array([r['convergence_time'] for r in results])
+        stability = np.array([r['stability'] for r in results])
+        lag = np.array([r['lag_score'] for r in results])
+
+        # Min-max normalize
+        conv_norm = (convergence - convergence.min()) / (convergence.max() - convergence.min())
+        stab_norm = (stability - stability.min()) / (stability.max() - stability.min())
+        lag_norm = (lag - lag.min()) / (lag.max() - lag.min())
+
+        # Store back in results
+        for i, r in enumerate(results):
+            r['convergence_time_norm'] = conv_norm[i]
+            r['stability_norm'] = stab_norm[i]
+            r['lag_score_norm'] = lag_norm[i]
         
         # > Analyze results
         for r in results:
             # > Combined score (tune weights based on priority)
             r['score'] = (
-                0.3 * (r['convergence_time'] / 200) +    # Normalize to ~200 samples
-                0.4 * (r['stability'] * 1000) +         # Scale up
-                0.3 * (r['lag_score'] / 10)             # Normalize
+                0.5 * (r['convergence_time_norm']) +    # Normalize to ~200 samples
+                0.4 * (r['stability_norm']) +         # Scale up
+                0.1 * (r['lag_score_norm'])             # Normalize
             )
 
             if self.debug:
                 print(f"Beta: {r['beta']:.3f} | Convergence: {r['convergence_time']:.1f} | Stability: {r['stability']:.6f} | Lag Score: {r['lag_score']:.3f} | Combined Score: {r['score']:.3f}")
-        
-        best = min(results, key=lambda x: x['score'])
+
+        best = min(self.BetaTuningResults, key=lambda x: x['score'])
+        print(f"Optimal Beta: {best['beta']} with score: {best['score']}")
         return best['beta']
+    
+    def _tune_zeta(self, stationary_data, stationary_timestamps):
+        zeta_range = np.arange(0.0, 0.501, 0.001)
+        self.betaTest = self.madgBeta
+
+        self.drifts = {}
+        
+        for zeta in zeta_range:
+            self.zetaTest = zeta
+            self._reset_TestFilter()
+            self.anglesY = []
+            self._processSamples(stationary_data, stationary_timestamps, "ZetaTune")
+
+            self.anglesY = np.array(self.anglesY)
+            drift = np.max(self.anglesY) - np.min(self.anglesY)
+            self.drifts[zeta] = drift 
+
+        best_zeta = min(self.drifts, key=self.drifts.get)
+
+        if self.debug:
+            print(f"Optimal Zeta: {best_zeta} with drift: {self.drifts[best_zeta]} degrees")
+        
+        return best_zeta
+    
+    def _plotBetaZetaTuning(self, results):
+        """
+        Plot convergence time, stability, lag score vs beta, and stationary drift vs zeta
+        in a 2x2 subplot layout.
+        """
+        import matplotlib.pyplot as plt
+        import numpy as np
+
+        betas = np.array([r['beta'] for r in results])
+        convergence = np.array([r['convergence_time'] for r in results])
+        stability = np.array([r['stability'] for r in results])
+        lag = np.array([r['lag_score'] for r in results])
+
+        zetas = np.array(list(self.drifts.keys()))
+        drifts = np.array(list(self.drifts.values()))
+
+        plt.figure(figsize=(12, 8))
+
+        # Convergence Time
+        plt.subplot(2, 2, 1)
+        plt.plot(betas, convergence, color='b', linewidth=2)
+        plt.title('Convergence Time vs Beta')
+        plt.xlabel('Beta')
+        plt.ylabel('Convergence Time (samples)')
+        plt.grid(True)
+        plt.text(
+            0.95, 0.95,
+            "Time to converge within 1° of reference\nLower is faster",
+            transform=plt.gca().transAxes,
+            fontsize=9,
+            verticalalignment='top',
+            horizontalalignment='right',
+            bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
+        )
+
+        # Stability
+        plt.subplot(2, 2, 2)
+        plt.plot(betas, stability, color='g', linewidth=2)
+        plt.title('Stability (Quaternion Variance) vs Beta')
+        plt.xlabel('Beta')
+        plt.ylabel('Variance (unitless)')
+        plt.grid(True)
+        plt.text(
+            0.95, 0.95,
+            "Variance of quaternion during stationary test\nLower is more stable",
+            transform=plt.gca().transAxes,
+            fontsize=9,
+            verticalalignment='top',
+            horizontalalignment='right',
+            bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
+        )
+
+        # Lag Score
+        plt.subplot(2, 2, 3)
+        plt.plot(betas, lag, color='r', linewidth=2)
+        plt.title('Lag Score vs Beta')
+        plt.xlabel('Beta')
+        plt.ylabel('Lag Score (rad)')
+        plt.grid(True)
+        plt.text(
+            0.95, 0.95,
+            "Difference between expected and actual rotation\nLower is less lag",
+            transform=plt.gca().transAxes,
+            fontsize=9,
+            verticalalignment='top',
+            horizontalalignment='right',
+            bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
+        )
+
+        # Zeta Drift
+        plt.subplot(2, 2, 4)
+        plt.plot(zetas, drifts, color='m', linewidth=2)
+        plt.title('Stationary Drift vs Zeta')
+        plt.xlabel('Zeta')
+        plt.ylabel('Drift (deg)')
+        plt.grid(True)
+        plt.text(
+            0.95, 0.95,
+            "Maximum rotation during stationary test\nLower is less drift",
+            transform=plt.gca().transAxes,
+            fontsize=9,
+            verticalalignment='top',
+            horizontalalignment='right',
+            bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
+        )
+
+
+
+
+        plt.tight_layout()
+        plt.show()
+
+
+        
 
     # * Compute Roll and Flex axes from calibrated palm quaternions.
     def _compute_Palm_Axes(self):
@@ -511,6 +659,10 @@ class Hand:
             self.palmQuat_WorldFrame[2],  # z
         ])
         
+        # > Normalize palm quaternion
+        self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
+
+        
         for i in range(5):
             self.fingerQuats_WorldFrame[i] = np.array([
                 self.fingerQuats_WorldFrame[i][3],  # w
@@ -524,14 +676,15 @@ class Hand:
     def _madgwick_to_scipy(self):
         """Convert quaternions from Madgwick [w,x,y,z] to SciPy [x,y,z,w] format."""
         # Normalize and reorder palm quaternion
-        self.palmQuat_WorldFrame /= np.linalg.norm(self.palmQuat_WorldFrame)
         self.palmQuat_WorldFrame = np.array([
             self.palmQuat_WorldFrame[1],  # x
             self.palmQuat_WorldFrame[2],  # y
             self.palmQuat_WorldFrame[3],  # z
             self.palmQuat_WorldFrame[0],  # w
         ])
-        
+
+        self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
+
         # Normalize and reorder finger quaternions
         for i in range(5):
             self.fingerQuats_WorldFrame[i] /= np.linalg.norm(self.fingerQuats_WorldFrame[i])
@@ -565,21 +718,21 @@ class Hand:
         if runtype == "ConvergenceTest":
             self.testCounter += 1
             
-            if self.debug and self.testCounter <= 15:
-                print(f"    ConvergenceTest: counter={self.testCounter}, quat={self.testQuat_WorldFrame}")
+            # if self.debug and self.testCounter <= 15:
+            #     print(f"    ConvergenceTest: counter={self.testCounter}, quat={self.testQuat_WorldFrame}")
 
             if self.testCounter == 10:
                 self.InitialQuat = self.testQuat_WorldFrame.copy()
-                if self.debug:
-                    print(f"    ✓ Reference quaternion set at sample 10: {self.InitialQuat}")
+                # if self.debug:
+                #     print(f"    ✓ Reference quaternion set at sample 10: {self.InitialQuat}")
 
             elif self.testCounter > 10 and not self.converged:
                 dot_product = np.clip(np.dot(self.testQuat_WorldFrame, self.InitialQuat), -1, 1)
                 angular_diff_rad = 2 * np.arccos(np.abs(dot_product))
                 angular_diff_deg = np.rad2deg(angular_diff_rad)
-                
-                # Use 1.0 degree instead of 0.01 degree
-                if angular_diff_deg < 1.0:  # ✅ Achievable with your noisy data
+
+                # Use 10.0 degree instead of 5.0 degree
+                if angular_diff_deg < 10.0:  # ✅ Achievable with your noisy data
                     self.convergenceTime = self.testCounter - 10
                     self.converged = True
 
@@ -600,10 +753,16 @@ class Hand:
                 self.lagScore += abs(actual_rotation - expected_rotation)
             
             self.prevQuat = self.testQuat_WorldFrame.copy()
-    
+
+        if runtype == "ZetaTune":
+            rot = R.from_quat(self.testQuat_WorldFrame)
+            euler = rot.as_euler('YZX', degrees=True)
+            self.anglesY.append(euler[0])
+            
+
     # * Re-initialise filters for use in beta tuning routines.
     def _reset_TestFilter(self):
-        self.madgwickTest = Madgwick(beta=self.betaTest, dt=1/100)
+        self.madgwickTest = Madgwick(beta=self.betaTest, dt=1/100, zeta=self.zetaTest)
         self.testQuat_WorldFrame = np.array([0.0, 0.0, 0.0, 1.0])  # Identity quaternion
 
     # * Update Madgwick filters with new sensor data and update all quaternions.
@@ -628,7 +787,7 @@ class Hand:
             )
         else:
             self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(
-                self.palmQuat_WorldFrame, gyr, acc
+                self.palmQuat_WorldFrame, gyr, acc, mag
             )
         
         # > Update fingers
@@ -841,17 +1000,16 @@ class Hand:
     # ------------------- EULER CONVERSION -------------------
     # --------------------------------------------------------
     # * Convert Madgwick quaternions to Euler angles with smoothing and deadband.
-    # todo Determine xyz format for conversion
     def _madg_to_euler(self):
         eulers = [None] * 6
         try:
             # > Compute palm Euler angles
-            eulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YXZ', degrees=True) 
+            eulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YZX', degrees=False) # YZX from URDF axis definitions - rot about Y, then Z, then X
 
             # > Compute finger Euler angles relative to palm
             for i in range(5):
                 rel_rot = self.palmQuat_CalibratedFrame_RotObj.inv() * self.fingerQuats_CalibratedFrame_RotObj[i] # todo Check if this is correct
-                eulers[i + 1] = rel_rot.as_euler('YXZ', degrees=True)
+                eulers[i + 1] = rel_rot.as_euler('YZX', degrees=False) # todo Check axis order
 
             # > Apply smoothing and deadband
             self._smooth_euler(eulers)
@@ -866,26 +1024,28 @@ class Hand:
     # * Apply smoothing and deadband to Euler angles.
     # todo Check correctness
     def _smooth_euler(self, eulers, alpha=0.5):
-        alpha = 0.2  # smoothing factor
-        deadband = 0.5  # degrees
+        alpha = 0.2          # smoothing factor
+        deadband = np.deg2rad(0.5)  # deadband now in radians
 
-        # > Smoothe all angles
+        # Smooth all angles
         for i in range(6):
             if self.euler[i] is None:
                 self.euler[i] = eulers[i]
             else:
-                # > Prevent 180° wraparound 
+                # Prevent wraparound at ±π
                 diff = np.abs(eulers[i] - self.euler[i])
-                eulers[i][diff > 180] -= np.sign(eulers[i][diff > 180]) * 360
+                wrap_idx = diff > np.pi
+                eulers[i][wrap_idx] -= np.sign(eulers[i][wrap_idx]) * 2 * np.pi
 
-                # > Apply smoothing (lowpass filter)
+                # Apply smoothing (lowpass filter)
                 smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
 
-                # > Apply deadband: ignore tiny changes
+                # Apply deadband: ignore tiny changes
                 delta = np.abs(smoothed - self.euler[i])
                 smoothed[delta < deadband] = self.euler[i][delta < deadband]
 
                 self.euler[i] = smoothed
+
 
 # endregion
 
@@ -921,11 +1081,27 @@ class Hand:
 
         if not self.calibrated:
             return {39: 0.0, 40: 0.0}
-        
-        # > Get current palm orientation relative to calibrated pose
-        # todo Change back to euler angle uses
 
-        return {39: roll_angle, 40: flex_angle}
+        # | URDF joint rotation axes: Rotation ≈ +Y; Flexion ≈ –Z
+        palm_rot, palm_flex, _ = self.eulerAngles[0]  # YZX → Y, Z, X order
+
+        # > Deadband
+        if abs(palm_rot) < 2/180 * np.pi: palm_rot = 0.0
+        if abs(palm_flex) < 2/180 * np.pi: palm_flex = 0.0
+
+        scale_factor = 1 # Adjust sensitivity if needed
+
+        # > Convert to radians and apply sign for flexion
+        rot_angle = np.clip(-(palm_rot)*scale_factor, -3.14159, 1.5708)
+        flex_angle = np.clip(-(palm_flex)*scale_factor, -1.570796, 1.570796)
+
+        if self.debug:
+            print("Rotation angle (degrees):", np.degrees(palm_rot), "->", np.degrees(rot_angle))
+            # print("Flexion angle (degrees):", palm_flex, "->", np.degrees(flex_angle))
+
+        # return {39: rot_angle, 40: flex_angle}
+        return {39: rot_angle}
+        # return {40: flex_angle}
     
     # > Use current finger orientations to compute finger joint angles.
     # todo Verify correctness
@@ -1014,6 +1190,9 @@ class Hand:
         """
         # > Process sensor data and update quaternions
         self._process_packet(frame)
+        
+        # > Compute Euler angles from Madgwick quaternions
+        self.eulerAngles = self._madg_to_euler()
         
         if not self.calibrated:
             return self._fallback_joint_mapping()

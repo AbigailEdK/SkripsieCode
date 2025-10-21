@@ -44,20 +44,20 @@ async def run_calibration(hand):
     )
     print("Splay position recorded.")
 
-    rollSamples, rollTimes = await calibrate_position(
-        "Calibrating roll position. Hand-shake position, hold still.", command="CALIB2"
-    )
-    print("Roll position recorded.")
+    # rollSamples, rollTimes = await calibrate_position(
+    #     "Calibrating roll position. Hand-shake position, hold still.", command="CALIB2"
+    # )
+    # print("Roll position recorded.")
 
-    flexSamples, flexTimes = await calibrate_position(
-        "Calibrating flex position. High-five position, hold still.", command="CALIB2"
-    )
-    print("Flex position recorded.")
+    # flexSamples, flexTimes = await calibrate_position(
+    #     "Calibrating flex position. High-five position, hold still.", command="CALIB2"
+    # )
+    # print("Flex position recorded.")
 
-    fistSamples, fistTimes = await calibrate_position(
-        "Calibrating fist position. Make a fist and hold still.", command="CALIB2"
-    )
-    print("Fist position recorded.")
+    # fistSamples, fistTimes = await calibrate_position(
+    #     "Calibrating fist position. Make a fist and hold still.", command="CALIB2"
+    # )
+    # print("Fist position recorded.")
 
     moveSamples, moveTimes = await calibrate_position(
         "Calibrating movement data. Move hand slowly through full range of motion.", command="CALIB2"
@@ -68,19 +68,20 @@ async def run_calibration(hand):
     save_calibration_to_csv(
         CSV_FILENAME,
         splaySamples, splayTimes,
-        fistSamples, fistTimes,
-        rollSamples, rollTimes,
-        flexSamples, flexTimes,
+        # fistSamples, fistTimes,
+        # rollSamples, rollTimes,
+        # flexSamples, flexTimes,
         moveSamples, moveTimes
     )
 
-    hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
-
+    hand.calibrate(splaySamples, splayTimes, moveSamples, moveTimes)
+    
     print("Calibration complete.")
     return hand
 
 
-def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t, flex, flex_t, move, move_t):
+# def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t, flex, flex_t, move, move_t):
+def save_calibration_to_csv(filename, splay, splay_t, move, move_t):
     """Save all calibration samples to a CSV file."""
     with open(filename, mode='w', newline='') as f:
         writer = csv.writer(f)
@@ -91,9 +92,9 @@ def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t
             for sample, t in zip(samples, times):
                 writer.writerow([name, t, *sample])
         write_samples("splay", splay, splay_t)
-        write_samples("roll", roll, roll_t)
-        write_samples("flex", flex, flex_t)
-        write_samples("fist", fist, fist_t)
+        # write_samples("roll", roll, roll_t)
+        # write_samples("flex", flex, flex_t)
+        # write_samples("fist", fist, fist_t)
         write_samples("move", move, move_t)
     print(f"Calibration data saved to {filename}. Completing calibration.")
 
@@ -106,9 +107,9 @@ def load_calibration_from_csv(hand, filename = "hand_calibration.csv"):
     global splayTimes, fistTimes, rollTimes, flexTimes, moveTimes
 
     splaySamples, splayTimes = [], []
-    fistSamples, fistTimes = [], []
-    rollSamples, rollTimes = [], []
-    flexSamples, flexTimes = [], []
+    # fistSamples, fistTimes = [], []
+    # rollSamples, rollTimes = [], []
+    # flexSamples, flexTimes = [], []
     moveSamples, moveTimes = [], []
 
     with open(filename, mode='r') as f:
@@ -120,26 +121,27 @@ def load_calibration_from_csv(hand, filename = "hand_calibration.csv"):
             if name == "splay":
                 splaySamples.append(sample)
                 splayTimes.append(t)
-            elif name == "roll":
-                rollSamples.append(sample)
-                rollTimes.append(t)
-            elif name == "flex":
-                flexSamples.append(sample)
-                flexTimes.append(t)
-            elif name == "fist":
-                fistSamples.append(sample)
-                fistTimes.append(t)
+            # elif name == "roll":
+            #     rollSamples.append(sample)
+            #     rollTimes.append(t)
+            # elif name == "flex":
+            #     flexSamples.append(sample)
+            #     flexTimes.append(t)
+            # elif name == "fist":
+            #     fistSamples.append(sample)
+            #     fistTimes.append(t)
             elif name == "move":
                 moveSamples.append(sample)
                 moveTimes.append(t)
 
     # Convert to numpy arrays
     splaySamples, splayTimes = np.array(splaySamples), np.array(splayTimes)
-    rollSamples, rollTimes = np.array(rollSamples), np.array(rollTimes)
-    flexSamples, flexTimes = np.array(flexSamples), np.array(flexTimes)
-    fistSamples, fistTimes = np.array(fistSamples), np.array(fistTimes)
+    # rollSamples, rollTimes = np.array(rollSamples), np.array(rollTimes)
+    # flexSamples, flexTimes = np.array(flexSamples), np.array(flexTimes)
+    # fistSamples, fistTimes = np.array(fistSamples), np.array(fistTimes)
     moveSamples, moveTimes = np.array(moveSamples), np.array(moveTimes)
 
-    hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
+    # hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
+    hand.calibrate(splaySamples, splayTimes, moveSamples, moveTimes)
 
     return hand

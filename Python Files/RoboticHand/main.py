@@ -52,8 +52,8 @@ urdf_dir = r"H:\Y4 S2\Skripsie\SkripsieCode\TestRig\Python\GeorgeControl"
 # urdf_dir = r"/Users/abigail/Desktop/Skripsie Code/TestRig/Python/GeorgeControl"
 urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
 robot = p.loadURDF(urdf_path, useFixedBase=True)
-debug = True
-# debug = False
+# debug = True
+debug = False
 
 # for i in range(p.getNumJoints(robot)):
 #     info = p.getJointInfo(robot, i)
