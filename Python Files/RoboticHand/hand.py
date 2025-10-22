@@ -2,8 +2,9 @@ import numpy as np
 from ahrs.filters import Madgwick
 from scipy.spatial.transform import Rotation as R
 import matplotlib.pyplot as plt
-
-
+import csv
+import re
+import os
 
 class Hand:
     """
@@ -156,9 +157,7 @@ class Hand:
         # === OPTIMIZE BETA ===
         # > Find optimal beta for convergence, stability, and lag
         self.madgBeta = self._tune_beta_advanced(splaySamples, splayTimes, moveSamples, moveTimes)
-        self.betaTest = self.madgBeta
-        self.madgZeta = self._tune_zeta(splaySamples, splayTimes)
-        self._plotBetaZetaTuning(self.BetaTuningResults)
+        self._plotBetaTuning(self.BetaTuningResults)
 
         # > Run filters with optimal beta value to get final calibration data
         # self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
@@ -354,21 +353,30 @@ class Hand:
             self._reset_TestFilter()
             self.stabilityQuaternions = []
             
-            self._processSamples(stationary_data[-100:], stationary_timestamps, "StabilityTest")
+            self._processSamples(stationary_data[-100:], stationary_timestamps[-100:], "StabilityTest")
             stability = np.mean(np.var(np.array(self.stabilityQuaternions), axis=0))
 
             # > Test 3: Response during motion (shouldn't lag too much)
             self._reset_TestFilter()
             self.lagScore = 0
-            
-            self._processSamples(stationary_data[:50], stationary_timestamps, "LagTestInit") # Initialize with stationary data
+
+            self._processSamples(stationary_data[:50], stationary_timestamps[:50], "LagTestInit") # Initialize with stationary data
             self._processSamples(motion_data, motion_timestamps, "LagTest") # Process motion data
 
+            # > Test 4: Drift calculation
+            self._reset_TestFilter()
+            self.anglesY = []
+            self._processSamples(stationary_data, stationary_timestamps, "DriftTest")
+
+            self.anglesY = np.array(self.anglesY)
+            drift = np.max(self.anglesY) - np.min(self.anglesY)
+            
             self.BetaTuningResults.append({
                 'beta': beta,
                 'convergence_time': self.convergenceTime if self.converged else 999,
                 'stability': stability,
                 'lag_score': self.lagScore,
+                'drift': drift
             })
 
         results = self.BetaTuningResults
@@ -377,29 +385,33 @@ class Hand:
         convergence = np.array([r['convergence_time'] for r in results])
         stability = np.array([r['stability'] for r in results])
         lag = np.array([r['lag_score'] for r in results])
+        drift = np.array([r['drift'] for r in results])
 
         # Min-max normalize
         conv_norm = (convergence - convergence.min()) / (convergence.max() - convergence.min())
         stab_norm = (stability - stability.min()) / (stability.max() - stability.min())
-        lag_norm = (lag - lag.min()) / (lag.max() - lag.min())
+        lag_norm = 1.0 - ((lag - lag.min()) / (lag.max() - lag.min()))
+        drift_norm = (drift - drift.min()) / (drift.max() - drift.min())
 
         # Store back in results
         for i, r in enumerate(results):
             r['convergence_time_norm'] = conv_norm[i]
             r['stability_norm'] = stab_norm[i]
             r['lag_score_norm'] = lag_norm[i]
+            r['drift_norm'] = drift_norm[i]
         
         # > Analyze results
         for r in results:
             # > Combined score (tune weights based on priority)
             r['score'] = (
-                0.5 * (r['convergence_time_norm']) +    # Normalize to ~200 samples
-                0.4 * (r['stability_norm']) +         # Scale up
-                0.1 * (r['lag_score_norm'])             # Normalize
+                0.3 * (r['convergence_time_norm']) +    
+                0.4 * (r['stability_norm']) +          
+                0.1 * (r['lag_score_norm']) +         
+                0.2 * (r['drift_norm'])                
             )
 
             if self.debug:
-                print(f"Beta: {r['beta']:.3f} | Convergence: {r['convergence_time']:.1f} | Stability: {r['stability']:.6f} | Lag Score: {r['lag_score']:.3f} | Combined Score: {r['score']:.3f}")
+                print(f"Beta: {r['beta']:.3f} | Convergence: {r['convergence_time']:.1f} | Stability: {r['stability']:.6f} | Lag Score: {r['lag_score']:.3f} | Drift: {r['drift']:.3f} | Combined Score: {r['score']:.3f}")
 
         best = min(self.BetaTuningResults, key=lambda x: x['score'])
         print(f"Optimal Beta: {best['beta']} with score: {best['score']}")
@@ -410,7 +422,7 @@ class Hand:
         self.betaTest = self.madgBeta
 
         self.drifts = {}
-        
+
         for zeta in zeta_range:
             self.zetaTest = zeta
             self._reset_TestFilter()
@@ -428,97 +440,107 @@ class Hand:
         
         return best_zeta
     
-    def _plotBetaZetaTuning(self, results):
+    def _plotBetaTuning(self, results):
         """
         Plot convergence time, stability, lag score vs beta, and stationary drift vs zeta
-        in a 2x2 subplot layout.
+        in a 2x2 subplot layout. Optionally add vertical line at beta_target.
         """
-        import matplotlib.pyplot as plt
-        import numpy as np
+        beta_target = self.madgBeta
 
         betas = np.array([r['beta'] for r in results])
         convergence = np.array([r['convergence_time'] for r in results])
         stability = np.array([r['stability'] for r in results])
         lag = np.array([r['lag_score'] for r in results])
-
-        zetas = np.array(list(self.drifts.keys()))
-        drifts = np.array(list(self.drifts.values()))
+        drifts = np.array([r['drift'] for r in results])
 
         plt.figure(figsize=(12, 8))
 
+        def add_vline_and_callout(ax, ydata, label):
+            if beta_target is not None:
+                # Find closest index to beta_target
+                idx = (np.abs(betas - beta_target)).argmin()
+                yval = ydata[idx]
+                ax.axvline(beta_target, color='k', linestyle='--', linewidth=1.5)
+                ax.annotate(f'{yval:.3f}', xy=(beta_target, yval),
+                            xytext=(5, 5), textcoords='offset points',
+                            color='k', fontsize=9,
+                            bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5))
+
         # Convergence Time
-        plt.subplot(2, 2, 1)
-        plt.plot(betas, convergence, color='b', linewidth=2)
-        plt.title('Convergence Time vs Beta')
-        plt.xlabel('Beta')
-        plt.ylabel('Convergence Time (samples)')
-        plt.grid(True)
+        ax1 = plt.subplot(2, 2, 1)
+        ax1.plot(betas, convergence, color='b', linewidth=2)
+        ax1.set_title('Convergence Time vs Beta')
+        ax1.set_xlabel('Beta')
+        ax1.set_ylabel('Convergence Time (samples)')
+        ax1.grid(True)
         plt.text(
             0.95, 0.95,
             "Time to converge within 1° of reference\nLower is faster",
-            transform=plt.gca().transAxes,
+            transform=ax1.transAxes,
             fontsize=9,
             verticalalignment='top',
             horizontalalignment='right',
             bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
         )
+        add_vline_and_callout(ax1, convergence, 'Convergence')
 
         # Stability
-        plt.subplot(2, 2, 2)
-        plt.plot(betas, stability, color='g', linewidth=2)
-        plt.title('Stability (Quaternion Variance) vs Beta')
-        plt.xlabel('Beta')
-        plt.ylabel('Variance (unitless)')
-        plt.grid(True)
+        ax2 = plt.subplot(2, 2, 2)
+        ax2.plot(betas, stability, color='g', linewidth=2)
+        ax2.set_title('Stability (Quaternion Variance) vs Beta')
+        ax2.set_xlabel('Beta')
+        ax2.set_ylabel('Variance (unitless)')
+        ax2.grid(True)
         plt.text(
             0.95, 0.95,
             "Variance of quaternion during stationary test\nLower is more stable",
-            transform=plt.gca().transAxes,
+            transform=ax2.transAxes,
             fontsize=9,
             verticalalignment='top',
             horizontalalignment='right',
             bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
         )
+        add_vline_and_callout(ax2, stability, 'Stability')
 
         # Lag Score
-        plt.subplot(2, 2, 3)
-        plt.plot(betas, lag, color='r', linewidth=2)
-        plt.title('Lag Score vs Beta')
-        plt.xlabel('Beta')
-        plt.ylabel('Lag Score (rad)')
-        plt.grid(True)
+        ax3 = plt.subplot(2, 2, 3)
+        ax3.plot(betas, lag, color='r', linewidth=2)
+        ax3.set_title('Lag Score vs Beta')
+        ax3.set_xlabel('Beta')
+        ax3.set_ylabel('Lag Score (rad)')
+        ax3.grid(True)
         plt.text(
             0.95, 0.95,
             "Difference between expected and actual rotation\nLower is less lag",
-            transform=plt.gca().transAxes,
+            transform=ax3.transAxes,
             fontsize=9,
             verticalalignment='top',
             horizontalalignment='right',
             bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
         )
+        add_vline_and_callout(ax3, lag, 'Lag')
 
         # Zeta Drift
-        plt.subplot(2, 2, 4)
-        plt.plot(zetas, drifts, color='m', linewidth=2)
-        plt.title('Stationary Drift vs Zeta')
-        plt.xlabel('Zeta')
-        plt.ylabel('Drift (deg)')
-        plt.grid(True)
+        ax4 = plt.subplot(2, 2, 4)
+        ax4.plot(betas, drifts, color='m', linewidth=2)
+        ax4.set_title('Stationary Drift vs Beta')
+        ax4.set_xlabel('Beta')
+        ax4.set_ylabel('Drift (deg)')
+        ax4.grid(True)
         plt.text(
             0.95, 0.95,
             "Maximum rotation during stationary test\nLower is less drift",
-            transform=plt.gca().transAxes,
+            transform=ax4.transAxes,
             fontsize=9,
             verticalalignment='top',
             horizontalalignment='right',
             bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.5)
         )
-
-
-
+        add_vline_and_callout(ax4, drifts, 'Drift')
 
         plt.tight_layout()
         plt.show()
+
 
 
         
@@ -732,7 +754,7 @@ class Hand:
                 angular_diff_deg = np.rad2deg(angular_diff_rad)
 
                 # Use 10.0 degree instead of 5.0 degree
-                if angular_diff_deg < 10.0:  # ✅ Achievable with your noisy data
+                if angular_diff_deg < 5.0:  # ✅ Achievable with your noisy data
                     self.convergenceTime = self.testCounter - 10
                     self.converged = True
 
@@ -743,18 +765,17 @@ class Hand:
             self.prevQuat = self.testQuat_WorldFrame.copy()
 
         if runtype == "LagTest":
-            # Gyro gives us expected rotation
-            expected_rotation = np.linalg.norm(gyr) * (1/100)  # Crude estimate
-            dot_product = np.clip(np.dot(self.prevQuat, self.testQuat_WorldFrame), -1, 1)
-            actual_rotation = 2 * np.arccos(np.abs(dot_product))  # Use absolute value
-
-            # If actual << expected, filter is lagging
-            if expected_rotation > 0.01:  # Only count significant motions
-                self.lagScore += abs(actual_rotation - expected_rotation)
+            # Just measure quaternion change between steps
+            dot_product = np.abs(np.dot(self.prevQuat, self.testQuat_WorldFrame))
+            quat_change = 1.0 - dot_product  # 0 = no change, 1 = 180° change
+            
+            # Higher change during motion = good responsiveness
+            # Lower values = more lag
+            self.lagScore += quat_change  # Accumulate total motion
             
             self.prevQuat = self.testQuat_WorldFrame.copy()
 
-        if runtype == "ZetaTune":
+        if runtype == "DriftTest":
             rot = R.from_quat(self.testQuat_WorldFrame)
             euler = rot.as_euler('YZX', degrees=True)
             self.anglesY.append(euler[0])
@@ -1384,5 +1405,79 @@ class Hand:
         # > Update finger sample rates
         for filter in self.madgwickFingers:
             filter.frequency = new_rate
+
+    def append_arrays_to_csv(self, filename, *arrays):
+        if len(arrays) == 0:
+            raise ValueError("At least one array is required.")
+        if len(arrays) > 10:
+            raise ValueError("Maximum of 10 arrays allowed.")
+
+        length = len(arrays[0])
+        if not all(len(a) == length for a in arrays):
+            raise ValueError("All arrays must have the same length.")
+
+        # Convert arrays to string-formatted columns
+        new_cols = []
+        for a in arrays:
+            col = []
+            for val in a:
+                if np.ndim(val) > 0:
+                    col.append("[" + " ".join(map(str, np.ravel(val))) + "]")
+                else:
+                    col.append(str(val))
+            new_cols.append(col)
+
+        # If file exists, load and append columns
+        if os.path.exists(filename):
+            with open(filename, "r") as f:
+                reader = csv.reader(f)
+                rows = list(reader)
+
+            if len(rows) != length:
+                raise ValueError("New data must have the same number of rows as existing file.")
+
+            for i in range(length):
+                rows[i].extend([col[i] for col in new_cols])
+        else:
+            # Create new rows
+            rows = [[col[i] for col in new_cols] for i in range(length)]
+
+        # Write updated data back
+        with open(filename, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerows(rows)
+
+    def csv_to_arrays(self, filename):
+        arrays = []
+
+        with open(filename, "r") as f:
+            reader = csv.reader(f)
+            rows = list(reader)
+
+        # Transpose rows to get columns
+        cols = list(zip(*rows))
+
+        for col in cols:
+            parsed = []
+            for cell in col:
+                cell = cell.strip()
+                if cell.startswith("[") and cell.endswith("]"):
+                    # Parse vector form like [x y z w]
+                    nums = re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", cell)
+                    parsed.append(np.array(nums, dtype=float))
+                else:
+                    parsed.append(float(cell))
+            arrays.append(np.array(parsed, dtype=object))
+
+        return arrays
+
+    # arrays = csv_to_arrays("output.csv")
+    # a, b = arrays  # unpack if known number of columns
+
+    # a = np.array([1, 2, 3])
+    # b = np.array([[4, 5], [6, 7], [8, 9]])
+
+    # self.append_arrays_to_csv("output.csv", a)
+    # self.append_arrays_to_csv("output.csv", b)
 
 # endregion
