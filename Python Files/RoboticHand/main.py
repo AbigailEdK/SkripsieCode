@@ -90,6 +90,8 @@ def set_hand_joint_angles(angles_dict):
 # -------------------------
 async def main():
     hand = Hand(100)
+    currentSimFrames = []
+    currentSimTimes = []
 
     if debug == True:
         hand = load_calibration_from_csv(hand) # Existing data
@@ -118,10 +120,14 @@ async def main():
                 frame = await get_full_hand_frame_async()
 
                 if frame is not None:
+                    
                     counter += 1
 
                     # > Measure incoming sample rate
                     now = time.perf_counter()
+                    currentSimFrames.append(frame[:9]) # Store only palm data for analysis later
+                    currentSimTimes.append(now)
+
                     if last_frame_time is not None:
                         dt = now - last_frame_time
                         frame_times.append(dt)
@@ -145,9 +151,12 @@ async def main():
         except KeyboardInterrupt:
             print("Stopping simulation.")
             await send_command("POLL")  
+            hand.append_arrays_to_csv("output.csv", np.array(currentSimFrames), np.array(currentSimTimes))
+            hand.append_sim_data("output_quats.csv")
         finally:
             await disconnect_ble()
             p.disconnect()
+            
 
 # -------------------------
 # Entry point

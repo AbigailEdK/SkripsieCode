@@ -18,7 +18,7 @@ flexTimes = []
 
 CSV_FILENAME = "hand_calibration.csv"
 
-async def calibrate_position(prompt, command, num_samples=200):
+async def calibrate_position(prompt, command, num_samples=500):
     print(prompt)
     await asyncio.to_thread(input, "Press Enter to start...")
 

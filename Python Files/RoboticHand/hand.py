@@ -18,6 +18,9 @@ class Hand:
     def __init__(self, sample_rate: float, debug: bool = True):
         self.debug = debug
         self.sample_rate = sample_rate
+        self.currentSimCalibQuats = []
+        self.currentSimWorldQuats = []
+        self.currentSimRotAngles = []
 
         # === JOINT MAPPINGS ===
         self.right_hand_joints = {
@@ -155,8 +158,11 @@ class Hand:
         # self.palmAcc_Flex, self.fingerAcc_Flex = self._extract_accel(flexSamples)
 
         # === OPTIMIZE BETA ===
-        # > Find optimal beta for convergence, stability, and lag
-        self.madgBeta = self._tune_beta_advanced(splaySamples, splayTimes, moveSamples, moveTimes)
+        # > Find optimal beta for convergence, stability, lag, and drift
+        numsamples = 500
+        self.madgBeta = self._tune_beta_advanced(splaySamples[:numsamples], splayTimes[:numsamples], moveSamples[:numsamples], moveTimes[:numsamples])
+        self.plotAngularDifsPerSample(beta_indices = [0, 10, 20, 30, 40, 50, 60, 70, 80])  # Plot angular differences for selected beta values
+        self.plotAngularDifsPerBeta()  # Plot final angular differences vs beta
         self._plotBetaTuning(self.BetaTuningResults)
 
         # > Run filters with optimal beta value to get final calibration data
@@ -337,30 +343,55 @@ class Hand:
     def _tune_beta_advanced(self, stationary_data, stationary_timestamps, motion_data, motion_timestamps):
         beta_candidates = np.arange(0.01, 0.9, 0.01)
         self.BetaTuningResults = []
+        self.numSamples = len(stationary_data)
+        self.finalAngularDiffs = []
+        self.penultimateAngularDiffs = []
+        self.penpenultimateAngularDiffs = []
+        self.pickDifs = []
+        self.finalDiff = 0.0
+        self.allAngularDiffCollated = []
+
+        def ema_smooth(series, alpha=0.1):
+            """Exponential moving average smoothing of a 1D array."""
+            series = np.array(series)
+            smoothed = np.zeros_like(series)
+            smoothed[0] = series[0]
+            for t in range(1, len(series)):
+                smoothed[t] = alpha * series[t] + (1 - alpha) * smoothed[t - 1]
+            return smoothed
 
         for beta in beta_candidates:
             self.betaTest = beta
 
-            # > Test 1: Convergence speed (stationary data)
-            self._reset_TestFilter()
-            self.testCounter = 0
-            self.convergenceTime = 0
-            self.converged = False
-            
-            self._processSamples(stationary_data, stationary_timestamps, "ConvergenceTest")
-
-            # > Test 2: Stability (variance during stationary)
+            # > Test 1: Stability (variance during stationary)
             self._reset_TestFilter()
             self.stabilityQuaternions = []
             
-            self._processSamples(stationary_data[-100:], stationary_timestamps[-100:], "StabilityTest")
+            self._processSamples(stationary_data, stationary_timestamps, "StabilityTest")
             stability = np.mean(np.var(np.array(self.stabilityQuaternions), axis=0))
+            
+            # > Test 2: Convergence speed (stationary data)
+            self.finalQuat = self.testQuat_WorldFrame.copy()
+            self._reset_TestFilter()
+            self.pickDifsFrame = []
+            self.angularDiffHistory = []
+            self.testCounter = 0
+            self.convergenceTime = 0
+            self.converged = False
+            self.allAngularDiffs = []
+            
+            self._processSamples(stationary_data, stationary_timestamps, "ConvergenceTest")
+            self.finalAngularDiffs.append(self.finalDiff)
+            
+            # if round(beta * 100) % 10 == 0:  # every 0.10 increment
+            smoothed_diffs = ema_smooth(self.allAngularDiffs, alpha=0.1)
+            self.allAngularDiffCollated.append(smoothed_diffs.copy())
+
 
             # > Test 3: Response during motion (shouldn't lag too much)
-            self._reset_TestFilter()
+            # No resetting of filter, using stabilised state from previous test
+            self.prevQuat = self.testQuat_WorldFrame.copy()
             self.lagScore = 0
-
-            self._processSamples(stationary_data[:50], stationary_timestamps[:50], "LagTestInit") # Initialize with stationary data
             self._processSamples(motion_data, motion_timestamps, "LagTest") # Process motion data
 
             # > Test 4: Drift calculation
@@ -378,6 +409,8 @@ class Hand:
                 'lag_score': self.lagScore,
                 'drift': drift
             })
+
+            self.pickDifs.append(np.array(self.pickDifsFrame))
 
         results = self.BetaTuningResults
 
@@ -440,6 +473,65 @@ class Hand:
         
         return best_zeta
     
+    def plotFinalAngularDiffs(self):
+        plt.figure(figsize=(10, 6))
+        betas = np.array([r['beta'] for r in self.BetaTuningResults])
+        angular_diffs = np.array(self.finalAngularDiffs)
+        penultimate_diffs = np.array(self.penultimateAngularDiffs)
+        penpenultimate_diffs = np.array(self.penpenultimateAngularDiffs)
+
+        plt.plot(betas, angular_diffs, marker='o', linestyle='-', color='b', label='Final Angular Diffs')
+        plt.plot(betas, penultimate_diffs, marker='o', linestyle='-', color='r', label='Penultimate Angular Diffs')
+        plt.plot(betas, penpenultimate_diffs, marker='o', linestyle='-', color='g', label='Penpenultimate Angular Diffs')
+        plt.title('Angular Differences vs Beta')
+        plt.xlabel('Beta')
+        plt.ylabel('Angular Difference (degrees)')
+        plt.grid(True)
+        plt.legend()
+        plt.show()
+
+    def plotAngularDifsPerBeta(self):
+        """
+        Plots a list of lists against an x-axis.
+        Each inner list corresponds to one x value and contains y-values to plot.
+        """
+        # data = np.array(self.pickDifs)
+        data = np.array(self.allAngularDiffCollated)
+        finalDifs = np.array(self.finalAngularDiffs)
+        x_values = np.array([r['beta'] for r in self.BetaTuningResults])
+
+        for i in range(data.shape[1]):  # iterate through each column (series)
+            plt.plot(x_values, data[:, i], label=f'Series {i+1}')
+
+        plt.plot(x_values, finalDifs, label='Final Diffs', linestyle='--', color='k', linewidth=2)
+
+        plt.xlabel('Beta')
+        plt.ylabel('Angular Difference (degrees)')
+        plt.legend()
+        plt.grid(True)
+        plt.show()
+
+    def plotAngularDifsPerSample(self, beta_indices=None):
+        """
+        Plots angular differences per sample for selected beta values.
+        If beta_indices is None, plots all betas.
+        """
+        data = np.array(self.allAngularDiffCollated)
+        x_values = np.arange(data.shape[1])  # Sample indices
+
+        if beta_indices is None:
+            beta_indices = range(data.shape[0])  # all betas
+
+        for i in beta_indices:
+            beta_val = 0.01 + i * 0.01  # or store actual beta values
+            plt.plot(x_values, data[i, :], label=f'Beta {beta_val:.2f}')
+
+        plt.xlabel('Sample Index')
+        plt.ylabel('Angular Difference (degrees)')
+        plt.legend()
+        plt.grid(True)
+        plt.show()
+
     def _plotBetaTuning(self, results):
         """
         Plot convergence time, stability, lag score vs beta, and stationary drift vs zeta
@@ -737,41 +829,48 @@ class Hand:
         self._madgwick_to_scipy()
 
         # > Run test routines
-        if runtype == "ConvergenceTest":
-            self.testCounter += 1
-            
-            # if self.debug and self.testCounter <= 15:
-            #     print(f"    ConvergenceTest: counter={self.testCounter}, quat={self.testQuat_WorldFrame}")
-
-            if self.testCounter == 10:
-                self.InitialQuat = self.testQuat_WorldFrame.copy()
-                # if self.debug:
-                #     print(f"    ✓ Reference quaternion set at sample 10: {self.InitialQuat}")
-
-            elif self.testCounter > 10 and not self.converged:
-                dot_product = np.clip(np.dot(self.testQuat_WorldFrame, self.InitialQuat), -1, 1)
-                angular_diff_rad = 2 * np.arccos(np.abs(dot_product))
-                angular_diff_deg = np.rad2deg(angular_diff_rad)
-
-                # Use 10.0 degree instead of 5.0 degree
-                if angular_diff_deg < 5.0:  # ✅ Achievable with your noisy data
-                    self.convergenceTime = self.testCounter - 10
-                    self.converged = True
-
         if runtype == "StabilityTest":
             self.stabilityQuaternions.append(self.testQuat_WorldFrame.copy())
 
-        if runtype == "LagTestInit":
-            self.prevQuat = self.testQuat_WorldFrame.copy()
+        if runtype == "ConvergenceTest":
+            # Compute angular difference to final reference quaternion
+            dot_product = np.clip(np.dot(self.testQuat_WorldFrame, self.finalQuat), -1, 1)
+            angular_diff_rad = 2 * np.arccos(np.abs(dot_product))
+            angular_diff_deg = np.rad2deg(angular_diff_rad)
+
+            if round(self.testCounter%50) == 0:
+                self.pickDifsFrame.append(angular_diff_deg)
+
+            self.allAngularDiffs.append(angular_diff_deg)
+                
+            self.finalDiff = angular_diff_deg
+
+            # Add to rolling window
+            self.angularDiffHistory.append(angular_diff_deg)
+            settling_window = 5  # number of consecutive samples to check
+            tolerance = 20.0       # degrees
+
+            if len(self.angularDiffHistory) > settling_window:
+                self.angularDiffHistory.pop(0)
+
+            # Check if all samples in the window are within tolerance
+            if len(self.angularDiffHistory) == settling_window and all(
+                diff < tolerance for diff in self.angularDiffHistory
+            ):
+                # Convergence time relative to start
+                self.convergenceTime = self.testCounter
+                self.converged = True
+
+            self.testCounter += 1
 
         if runtype == "LagTest":
-            # Just measure quaternion change between steps
+            # Measures how much consecutive quaternions change during motion
             dot_product = np.abs(np.dot(self.prevQuat, self.testQuat_WorldFrame))
             quat_change = 1.0 - dot_product  # 0 = no change, 1 = 180° change
             
             # Higher change during motion = good responsiveness
             # Lower values = more lag
-            self.lagScore += quat_change  # Accumulate total motion
+            self.lagScore += 1.0 - quat_change
             
             self.prevQuat = self.testQuat_WorldFrame.copy()
 
@@ -783,7 +882,7 @@ class Hand:
 
     # * Re-initialise filters for use in beta tuning routines.
     def _reset_TestFilter(self):
-        self.madgwickTest = Madgwick(beta=self.betaTest, dt=1/100, zeta=self.zetaTest)
+        self.madgwickTest = Madgwick(beta=self.betaTest, dt=1/100)
         self.testQuat_WorldFrame = np.array([0.0, 0.0, 0.0, 1.0])  # Identity quaternion
 
     # * Update Madgwick filters with new sensor data and update all quaternions.
@@ -824,6 +923,7 @@ class Hand:
         self._madgwick_to_scipy()
         
         # > Update all quaternions to be in calibrated frame
+        self.currentSimWorldQuats.append(self.palmQuat_WorldFrame.copy())
         self._update_all_quats()
 
     # * Update current palm quaternion to calibrated frame.
@@ -832,6 +932,7 @@ class Hand:
             self.palmQuat_CalibratedFrame = self._makeRelative(self.palmQuat_WorldFrame)
             self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame) 
             self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
+            self.currentSimCalibQuats.append(self.palmQuat_CalibratedFrame.copy())
         else:
             self.palmQuat_CalibratedFrame = self.palmQuat_WorldFrame.copy()
             self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame)
@@ -1119,6 +1220,9 @@ class Hand:
         if self.debug:
             print("Rotation angle (degrees):", np.degrees(palm_rot), "->", np.degrees(rot_angle))
             # print("Flexion angle (degrees):", palm_flex, "->", np.degrees(flex_angle))
+
+        self.currentSimRotAngles.append(rot_angle)
+        # self.currentSimFlexAngles.append(flex_angle)
 
         # return {39: rot_angle, 40: flex_angle}
         return {39: rot_angle}
@@ -1479,5 +1583,39 @@ class Hand:
 
     # self.append_arrays_to_csv("output.csv", a)
     # self.append_arrays_to_csv("output.csv", b)
+
+    def append_sim_data(self, filename):
+        self.append_arrays_to_csv(
+            filename,
+            np.array(self.currentSimWorldQuats),
+            np.array(self.currentSimCalibQuats),
+            np.array(self.currentSimRotAngles),
+            # np.array(self.currentSimFlexAngles)
+        )
+
+    def smooth_angular_diffs(self, allAngularDiffCollated, alpha=0.1):
+        """
+        Smooth angular differences using exponential moving average (EMA).
+        
+        Parameters:
+            allAngularDiffCollated: list of lists, each inner list = angular differences for one beta
+            alpha: smoothing factor, 0 < alpha <= 1
+                smaller alpha = more smoothing, larger alpha = more responsive
+                
+        Returns:
+            smoothed_data: np.array of same shape as input
+        """
+        allAngularDiffCollated = np.array(allAngularDiffCollated)
+        smoothed_data = np.zeros_like(allAngularDiffCollated)
+        
+        for i in range(allAngularDiffCollated.shape[0]):  # iterate over betas
+            series = allAngularDiffCollated[i]
+            ema = np.zeros_like(series)
+            ema[0] = series[0]  # initialize first value
+            for t in range(1, len(series)):
+                ema[t] = alpha * series[t] + (1 - alpha) * ema[t-1]
+            smoothed_data[i] = ema
+        
+        return smoothed_data
 
 # endregion
