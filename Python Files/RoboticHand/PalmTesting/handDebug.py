@@ -1,0 +1,2451 @@
+import numpy as np
+from ahrs.filters import Madgwick
+from scipy.spatial.transform import Rotation as R
+import matplotlib.pyplot as plt
+import csv
+import re
+import os
+
+class Hand:
+    """
+    Represents a human hand modeled from IMU sensor data using Madgwick filters.
+    Handles calibration, orientation tracking, and conversion to joint angles.
+    """
+
+    FINGER_NAMES = ["F1", "F2", "F3", "F4", "F5"]
+    FINGER_TO_NAME = {"F1": "pinkie", "F2": "ring", "F3": "middle", "F4": "index", "F5": "thumb"}
+
+    def __init__(self, sample_rate: float, debug: bool = True):
+        self.debug = debug
+        self.sample_rate = sample_rate
+        self.currentSimCalibQuats = []
+        self.currentSimWorldQuats = []
+        self.currentSimRotAngles = []
+
+        # === JOINT MAPPINGS ===
+        self.right_hand_joints = {
+            # WRIST
+            39: "right_wrist_rotation",
+            40: "right_wrist_flexion",
+            # INDEX (F4)
+            41: "right_index_proximal",
+            42: "right_index_inter",
+            43: "right_index_distal",
+            # MIDDLE (F3)
+            44: "right_middle_proximal",
+            45: "right_middle_inter",
+            46: "right_middle_distal",
+            # RING (F2)
+            47: "right_ring_proximal",
+            48: "right_ring_inter",
+            49: "right_ring_distal",
+            # PINKIE (F1)
+            50: "right_pinky_proximal",
+            51: "right_pinky_inter",
+            52: "right_pinky_distal",
+            # THUMB (F5)
+            53: "right_thumb_rotation",
+            54: "right_thumb_proximal",
+            55: "right_thumb_distal"
+        }
+
+        self.finger_joint_mapping = {
+            "F1": [50, 51, 52],  # Pinkie
+            "F2": [47, 48, 49],  # Ring
+            "F3": [44, 45, 46],  # Middle
+            "F4": [41, 42, 43],  # Index
+            "F5": [53, 54, 55]   # Thumb 
+        }
+
+        # === JOINT RANGES ===
+        self.joint_ranges = {
+            "F1": [1.2, 0.8, 0.5], # Pinkie - proximal, inter, distal
+            "F2": [1.5, 1.0, 0.6], # Ring - proximal, inter, distal
+            "F3": [1.5, 1.0, 0.6], # Middle - proximal, inter, distal   
+            "F4": [1.5, 1.0, 0.6], # Index - proximal, inter, distal
+            "F5": [1.0, 1.2, 0.8]  # Thumb - rotation, proximal, distal
+        }
+
+        # === SCALING ===
+        self.wrist_scale = 0.015
+        self.finger_scale = 0.01
+        self.madgBeta = 0.15  # Madgwick filter gain
+        
+        # === SMOOTHING PARAMETERS ===
+        self.smoothAlpha = 0.1      # Smoothing alpha (EMA factor)
+        self.smoothingFunction = 'ema'  # Smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
+        
+        # === LIVE SMOOTHING STATE ===
+        self._live_smoothing_initialized = False  # Will be set to True by _init_live_smoothing()
+
+        # === FILTERS ===
+        self.madgwickPalm = Madgwick(beta=self.madgBeta, frequency=sample_rate)
+
+        # === STATE VARIABLES ===
+        self.euler = [np.zeros(3)] * 6
+
+        # > Anchor quaternions from calibration (Does not change after calibration)
+        self.palmQuat_Calibrated = np.array([0, 0, 0, 1], dtype=np.float64)
+        self.palmQuat_Calibrated_RotObj = R.from_quat(self.palmQuat_Calibrated)
+        self.palmQuat_Calibrated_RotObj_inv = self.palmQuat_Calibrated_RotObj.inv()
+
+        # > Current incoming palm quaternion
+        self.palmQuat_WorldFrame = np.array([0, 0, 0, 1], dtype=np.float64)
+
+        # > Previous quaternions for continuity checks (avoid sign-flip jumps)
+        self._prev_palm_quat = None
+        self._prev_calib_quat = None  # For calibrated frame continuity
+        self._prev_finger_quats = [None] * 5
+        
+        # > Previous output rot angle for rate-limiting / smoothing
+        self._prev_rot_angle = None
+
+        # > Updated current palm quaternion into calibrated frame
+        self.palmQuat_CalibratedFrame = np.array([0, 0, 0, 1], dtype=np.float64)
+        self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame)
+        self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
+
+        # === CALIBRATION ===
+        self.calibrated = False
+        self.firstRun = True
+        self.firstRunTest = True
+
+        # todo Add third calibration routine just for thumb movements
+        self.fingerQuats_Thumb_Splay= np.array([0, 0, 0, 1], dtype=np.float64)
+        self.fingerQuats_Thumb_Rotated = np.array([0, 0, 0, 1], dtype=np.float64)
+
+# region CALIBRATION
+    # -------------------------------------------------------
+    # --------------------- CALIBRATION ---------------------
+    # -------------------------------------------------------
+    # * Calibrate splay and fist positions, with flip correction, to compute max finger angles and twist axes.
+    def calibrate(self, flatSamples, flatTimes,
+                  rightSamples, rightTimes,
+                  leftSamples, leftTimes,
+                  upsideDownSamples, upsideDownTimes):
+        """
+        Calibrate the hand using collected samples for different positions.
+        Updates internal calibration state.
+        """
+
+        # === EXTRACT ACCEL DATA ===
+        # > Extract average accelerometer data for palm and fingers for flip detection in fingers and palm
+        self.palmAcc_Flat, self.fingerAcc_Flat = self._extract_accel(flatSamples) 
+        self.palmAcc_Right, self.fingerAcc_Right = self._extract_accel(rightSamples)
+        self.palmAcc_Left, self.fingerAcc_Left = self._extract_accel(leftSamples)
+        self.palmAcc_UpsideDown, self.fingerAcc_UpsideDown = self._extract_accel(upsideDownSamples)
+        
+        self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+
+        # === PRINT CALIBRATION DATA ===
+        self.angles_right, self.angles_left, self.angles_upside_down = self._computeAngles()
+        # self._printQuats()
+
+        # self.calibration_beta_tuning_analysis(flatSamples, flatTimes,
+        #                                      rightSamples, rightTimes, leftSamples, leftTimes,
+        #                                      upsideDownSamples, upsideDownTimes)
+        self.calibrated = True
+
+    def _runCalibrations(self, flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes):
+
+        # === FLAT HAND ===
+        # > Record quaternions for flat position in world frame
+        self._processSamples(flatSamples, flatTimes)
+        self.copyQuats("Flat")
+
+        # === RIGHT TILT ===
+        # > Record quaternions for right tilt position in world frame
+        self._processSamples(rightSamples, rightTimes)
+        self.copyQuats("Right")
+
+        # === LEFT TILT ===
+        # > Record quaternions for left tilt position in world frame
+        self._processSamples(leftSamples, leftTimes)
+        self.copyQuats("Left")
+
+        # === UPSIDE DOWN ===
+        # > Record quaternions for upside down position in world frame
+        self._processSamples(upsideDownSamples, upsideDownTimes)
+        self.copyQuats("UpsideDown")
+
+    def copyQuats(self, position_name):
+        if position_name == "Flat":
+            self.palmQuatFlat_WorldFrame = self.palmQuat_WorldFrame.copy()
+            self.flatQuat_Calibrated = self.palmQuatFlat_WorldFrame.copy() 
+            self.flatQuat_Calibrated_RotObj = R.from_quat(self.flatQuat_Calibrated)
+            self.flatQuat_Calibrated_RotObj_inv = self.flatQuat_Calibrated_RotObj.inv()
+        elif position_name == "Right":
+            self.palmQuatRight_WorldFrame = self.palmQuat_WorldFrame.copy()
+            self.palmQuatRight_CalibratedFrame = self._toCalibratedFrame(self.palmQuatRight_WorldFrame)
+        elif position_name == "Left":
+            self.palmQuatLeft_WorldFrame = self.palmQuat_WorldFrame.copy()
+            self.palmQuatLeft_CalibratedFrame = self._toCalibratedFrame(self.palmQuatLeft_WorldFrame)
+        elif position_name == "UpsideDown":
+            self.palmQuatUpsideDown_WorldFrame = self.palmQuat_WorldFrame.copy()
+            self.palmQuatUpsideDown_CalibratedFrame = self._toCalibratedFrame(self.palmQuatUpsideDown_WorldFrame)
+
+        self._reset_filters()
+
+    def _printQuats(self):
+        print("=== CALIBRATION QUATERNIONS (WORLD FRAME) ===")
+        print(f"Flat Palm Quaternion (World Frame): {np.round(self.palmQuatFlat_WorldFrame, 4)}")
+        print(f"Right Tilt Palm Quaternion (World Frame): {np.round(self.palmQuatRight_WorldFrame, 4)}")
+        print(f"Left Tilt Palm Quaternion (World Frame): {np.round(self.palmQuatLeft_WorldFrame, 4)}")
+        print(f"Upside Down Palm Quaternion (World Frame): {np.round(self.palmQuatUpsideDown_WorldFrame, 4)}")
+
+        print("=== CALIBRATION QUATERNIONS (CALIBRATED FRAME) ===")
+        print(f"Flat Palm Quaternion (Calibrated Frame): {np.round(self.flatQuat_Calibrated, 4)}")
+        print(f"Right Tilt Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatRight_CalibratedFrame, 4)}")
+        print(f"Left Tilt Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatLeft_CalibratedFrame, 4)}")
+        print(f"Upside Down Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatUpsideDown_CalibratedFrame, 4)}")
+
+        print("=== CALIBRATION ANGLES BETWEEN POSITIONS ===")
+        print(f"Right Tilt Angles (deg): {np.round(self.angles_right, 2)}")
+        print(f"Left Tilt Angles (deg): {np.round(self.angles_left, 2)}")
+        print(f"Upside Down Angles (deg): {np.round(self.angles_upside_down, 2)}")
+
+    # * Convert a world frame quaternion to the calibrated frame.
+    def _toCalibratedFrame(self, q_curr):
+        rot_current = R.from_quat(q_curr)
+        rot_new = self.flatQuat_Calibrated_RotObj_inv * rot_current
+        return rot_new.as_quat()
+    
+    def _computeAngles(self):
+        """Compute and print angles between calibration positions."""
+        R_flat = R.from_quat(self.palmQuatFlat_WorldFrame)
+        R_right = R.from_quat(self.palmQuatRight_WorldFrame)
+        R_left = R.from_quat(self.palmQuatLeft_WorldFrame)
+        R_upside_down = R.from_quat(self.palmQuatUpsideDown_WorldFrame)
+
+        R_rel_right = R_flat.inv() * R_right
+        R_rel_left = R_flat.inv() * R_left
+        R_rel_upside_down = R_flat.inv() * R_upside_down
+
+        angles_right = R_rel_right.as_euler('yzx', degrees=True)
+        angles_left = R_rel_left.as_euler('yzx', degrees=True)
+        angles_upside_down = R_rel_upside_down.as_euler('yzx', degrees=True)
+
+        return angles_right, angles_left, angles_upside_down
+    
+    # * Process calibration samples with their corresponding timestamps.
+        # | Takes in a list of samples and their timestamps, updates filters accordingly, 
+        # | divides them into frames, and processes each individually. 
+    def _processSamples(self, samples, timestamps, runtype="Normal"):
+        for i, frame in enumerate(samples):
+            if i == 0:
+                dt = 0.0
+            else:
+                dt = timestamps[i] - timestamps[i - 1]
+                if dt <= 0:
+                    continue  # skip invalid intervals
+
+            # > Set filter dts before processing this sample
+            self.madgwickPalm.Dt = dt
+
+            # > Run filters on this frame
+            self._process_packet(frame, runtype)
+    
+    def _extract_accel(self, samples):
+        """Extract average accelerometer data for palm and fingers from samples."""
+        palm_accels = []
+        finger_accels = [[] for _ in range(5)]
+
+        for frame in samples:
+            P, fingers = self._unwrap_packet(frame)
+            palm_accels.append(P[:3])
+            for i in range(5):
+                finger_accels[i].append(fingers[i][:3])
+
+        return np.mean(np.array(palm_accels), axis=0), [np.mean(np.array(finger_accels[i]), axis=0) for i in range(5)]
+
+# endregion
+
+# region SENSOR PROCESSING
+    # -------------------------------------------------------
+    # ------------------ SENSOR PROCESSING ------------------
+    # -------------------------------------------------------
+    # * Update Madgwick filters with new sensor data.
+        # | Unwraps incoming data packets and updates filters for palm and fingers.
+    def _process_packet(self, frame, runtype="Normal"):
+        try:
+            P, fingers = self._unwrap_packet(frame)
+            if np.any(np.isnan(P)) or np.all(P == 0):
+                if self.debug:
+                    print("Invalid palm data")
+                return
+
+            self._update_madgwick(P, fingers)
+
+        except Exception as e:
+            if self.debug:
+                print(f"Error processing packet: {e}")
+
+    # * Split a single flattened data frame into palm and 5 finger arrays.
+    def _unwrap_packet(self, vals):
+        """
+        Split a single flattened data frame into palm and 5 finger arrays.
+        ------------------------------------------------------------------
+        P = [ax, ay, az, gx, gy, gz, mx, my, mz]  # Palm
+        fingers = [
+            [ax, ay, az, gx, gy, gz],  # F1 (pinkie)
+            [ax, ay, az, gx, gy, gz],  # F2 (ring)
+            [ax, ay, az, gx, gy, gz],  # F3 (middle)
+            [ax, ay, az, gx, gy, gz],  # F4 (index)
+            [ax, ay, az, gx, gy, gz],  # F5 (thumb)
+        ]
+        """
+
+        vals = np.array(vals)
+        P = vals[0:9]
+        # fingers = vals[9:].reshape(5, 6)
+        fingers = np.zeros((5, 6))
+
+        return P, fingers
+
+# endregion
+
+# region QUATERNION UPDATES
+    # --------------------------------------------------------
+    # ------------------ QUATERNION UPDATES ------------------
+    # --------------------------------------------------------
+    # * Convert quaternions from SciPy [x,y,z,w] to Madgwick [w,x,y,z] format.
+        # | For use in Madgwick filter updates.
+    def _scipy_to_madgwick(self):
+        """Convert quaternions from SciPy [x,y,z,w] to Madgwick [w,x,y,z] format."""
+        self.palmQuat_WorldFrame = np.array([
+            self.palmQuat_WorldFrame[3],  # w
+            self.palmQuat_WorldFrame[0],  # x
+            self.palmQuat_WorldFrame[1],  # y
+            self.palmQuat_WorldFrame[2],  # z
+        ])
+        
+        # > Normalize palm quaternion
+        self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
+
+    # * Convert quaternions from Madgwick [w,x,y,z] to SciPy [x,y,z,w] format.
+        # | For use in quaternion computations.
+    def _madgwick_to_scipy(self):
+        """Convert quaternions from Madgwick [w,x,y,z] to SciPy [x,y,z,w] format."""
+        # Normalize and reorder palm quaternion
+        self.palmQuat_WorldFrame = np.array([
+            self.palmQuat_WorldFrame[1],  # x
+            self.palmQuat_WorldFrame[2],  # y
+            self.palmQuat_WorldFrame[3],  # z
+            self.palmQuat_WorldFrame[0],  # w
+        ], dtype=np.float64)
+
+        self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
+
+    # * Update Madgwick filters with new sensor data and update all quaternions.
+    def _update_madgwick(self, palmRaw, fingersRaw=None):
+        # > Convert to Madgwick format [w,x,y,z]
+        self._scipy_to_madgwick()
+
+        # > Update palm
+        acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
+        # self.palmQuat_WorldFrame = self.madgwickPalm.updateIMU(self.palmQuat_WorldFrame, gyr, acc)
+        self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(self.palmQuat_WorldFrame, gyr, acc, mag)
+        # if np.linalg.norm(mag) < 0.1 or np.linalg.norm(mag) > 2:
+        #     self.palmQuat_WorldFrame = self.madgwickPalm.updateIMU(
+        #         self.palmQuat_WorldFrame, gyr, acc
+        #     )
+        # else:
+        #     self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(
+        #         self.palmQuat_WorldFrame, gyr, acc, mag
+        #     )
+        
+        # > Convert back to SciPy format [x,y,z,w]
+        self._madgwick_to_scipy()
+
+        self.correctAngles()
+        
+        self.currentSimWorldQuats.append(self.palmQuat_WorldFrame.copy())
+        self.betaTestQuaternions.append(self.palmQuat_WorldFrame.copy())
+        
+        # > Update all quaternions to be in calibrated frame
+        if self.calibrated:
+            self._updatePalm()
+
+    def correctAngles(self):
+        """
+        Correct quaternion sign flips to ensure continuity.
+        Quaternions q and -q represent the same rotation, but can cause
+        discontinuities in Euler angles. This function ensures the shortest
+        path between consecutive quaternions.
+        """
+        q = np.asarray(self.palmQuat_WorldFrame, dtype=np.float64)
+
+        # Ensure we have a 4-element quaternion
+        if q.shape != (4,):
+            return
+
+        # Guard against zero-norm
+        norm = np.linalg.norm(q)
+        if norm < 1e-8:  # More robust check for near-zero quaternions
+            return
+        q = q / norm
+
+        # Flip sign if dot with previous quaternion is negative
+        # This ensures we take the shortest path on the quaternion manifold
+        if self._prev_palm_quat is not None:
+            dot_product = np.dot(q, self._prev_palm_quat)
+            if dot_product < 0:
+                q = -q
+            elif abs(dot_product) < 0.1:  # Warn about near-orthogonal quaternions
+                if self.debug:
+                    print(f"Warning: Large quaternion jump detected (dot={dot_product:.3f})")
+
+        # Store normalized (and possibly flipped) quaternion back
+        self.palmQuat_WorldFrame = q
+        self._prev_palm_quat = q.copy()
+
+    def _correct_calibrated_quaternion_continuity(self):
+        """
+        Apply sign flip correction to calibrated frame quaternions as well.
+        This should be called after _toCalibratedFrame() transformation.
+        """
+        if not hasattr(self, '_prev_calib_quat'):
+            self._prev_calib_quat = None
+            
+        q = np.asarray(self.palmQuat_CalibratedFrame, dtype=np.float64)
+        
+        # Normalize
+        norm = np.linalg.norm(q)
+        if norm < 1e-8:
+            return
+        q = q / norm
+        
+        # Apply sign correction for calibrated frame
+        if self._prev_calib_quat is not None:
+            dot_product = np.dot(q, self._prev_calib_quat)
+            if dot_product < 0:
+                q = -q
+                
+        self.palmQuat_CalibratedFrame = q
+        self._prev_calib_quat = q.copy()
+
+    # * Update current palm quaternion to calibrated frame.
+    def _updatePalm(self):
+        if self.calibrated:
+            self.palmQuat_CalibratedFrame = self._toCalibratedFrame(self.palmQuat_WorldFrame)
+            
+            # Apply sign correction to calibrated quaternions as well
+            self._correct_calibrated_quaternion_continuity()
+            
+            self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame) 
+            self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
+
+            self.currentSimCalibQuats.append(self.palmQuat_CalibratedFrame.copy())
+        else:
+            self.palmQuat_CalibratedFrame = self.palmQuat_WorldFrame.copy()
+            self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame)
+            self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
+
+# endregion
+
+# region QUATERNION MATH
+    # -------------------------------------------------------
+    # ------------------- QUATERNION MATH -------------------
+    # -------------------------------------------------------
+
+    # * Compute the relative rotation quaternion from q_ref to q_current.
+    def _rel_rotation(self, q_ref, q_current):
+        r_ref = R.from_quat(q_ref)         # reference rotation object
+        r_current = R.from_quat(q_current) # current rotation object
+        r_rel = r_ref.inv() * r_current    # relative rotation object
+        # r_rel = r_current * r_ref.inv()   # relative rotation object
+
+        q_rel = r_rel.as_quat()            # relative rotation quaternion
+
+        if not self.calibrated:
+            if q_rel[3] < 0:  # if scalar part negative, flip
+                q_rel = -q_rel
+
+        # angle = np.linalg.norm(R.from_quat(q_rel).as_rotvec()) * (180/np.pi)
+        # print(f"Relative rotation: {angle:.2f}°")
+
+        return q_rel # return as quaternion
+
+    # * Compute relative rotation from q_from to q_to as angle (degrees) and axis (unit vector).
+    # todo Verify correctness
+    def _quat_rel(self, q_from, q_to):
+        q_from = R.from_quat(q_from)
+        q_to   = R.from_quat(q_to)
+        
+        q_rel = q_to * q_from.inv()
+        angle = q_rel.magnitude()  # radians
+
+        if angle < 1e-8:
+            axis = np.array([0.0, 0.0, 0.0, 1.0])  # arbitrary axis for near-zero rotation
+        else:
+            axis = q_rel.as_rotvec() / angle
+
+        return axis, np.degrees(angle)
+
+# endregion
+
+# region EULER CONVERSION
+    # --------------------------------------------------------
+    # ------------------- EULER CONVERSION -------------------
+    # --------------------------------------------------------
+    # * Convert Madgwick quaternions to Euler angles with smoothing and deadband.
+    def _madg_to_euler(self):
+        eulers = [None] * 6
+        try:
+            # > Compute palm Euler angles
+            eulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YZX', degrees=False) # YZX from URDF axis definitions - rot about Y, then Z, then X
+
+            # > Apply smoothing and deadband
+            self._smooth_euler(eulers)
+
+        except Exception as e:
+            if self.debug:
+                print(f"Error computing Euler: {e}")
+            self.euler = [np.zeros(3)] * 6
+
+        return self.euler
+
+    # * Apply smoothing and deadband to Euler angles.
+    # todo Check correctness
+    def _smooth_euler(self, eulers, alpha=0.5):
+        alpha = 0.2          # smoothing factor
+        deadband = np.deg2rad(0.5)  # deadband now in radians
+
+        # Smooth all angles
+        for i in range(6):
+            if self.euler[i] is None:
+                self.euler[i] = eulers[i]
+            else:
+                # Prevent wraparound at ±π
+                diff = np.abs(eulers[i] - self.euler[i])
+                wrap_idx = diff > np.pi
+                eulers[i][wrap_idx] -= np.sign(eulers[i][wrap_idx]) * 2 * np.pi
+
+                # Apply smoothing (lowpass filter)
+                smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
+
+                # Apply deadband: ignore tiny changes
+                delta = np.abs(smoothed - self.euler[i])
+                smoothed[delta < deadband] = self.euler[i][delta < deadband]
+
+                self.euler[i] = smoothed
+
+
+# endregion
+
+# region JOINT MAPPING 
+    # -------------------------------------------------------
+    # -------------------- JOINT MAPPING --------------------
+    # -------------------------------------------------------
+
+    def _angle_about_axis(self, R_rel, axis):
+        """
+        Extract rotation angle about a specific axis from a rotation.
+        Uses twist-swing decomposition.
+        """
+        # Get quaternion
+        q = R_rel.as_quat()  # [x, y, z, w]
+        x, y, z, w = q
+        
+        # Project quaternion onto axis
+        v = np.array([x, y, z])
+        v_parallel = axis * np.dot(v, axis)
+        
+        # Twist angle
+        angle = 2 * np.arctan2(np.linalg.norm(v_parallel), w)
+        
+        # Correct sign
+        if np.dot(v_parallel, axis) < 0:
+            angle = -angle
+        
+        return angle
+
+    # > Use current palm orientation to compute palm joint angles.
+    def _palm_to_joint_angles(self, alpha=0.3):
+
+        if not self.calibrated:
+            return {39: 0.0, 40: 0.0}
+
+        # | URDF joint rotation axes: Rotation ≈ +Y; Flexion ≈ –Z
+        palm_rot, palm_flex, _ = self.eulerAngles[0]  # YZX → Y, Z, X order
+
+        # > Deadband
+        if abs(palm_rot) < 2/180 * np.pi: palm_rot = 0.0
+        if abs(palm_flex) < 2/180 * np.pi: palm_flex = 0.0
+
+        scale_factor = 1 # Adjust sensitivity if needed
+
+        # > Convert to radians and apply sign for flexion
+        rot_angle = np.clip(-(palm_rot) * scale_factor, -3.14159, 1.5708)
+        flex_angle = np.clip(-(palm_flex) * scale_factor, -1.570796, 1.570796)
+
+        # --- Apply lightweight temporal smoothing and rate-limiting to avoid large instantaneous jumps ---
+        # Use previous output (self._prev_rot_angle) to preserve continuity and limit per-frame change.
+        prev = getattr(self, '_prev_rot_angle', None)
+        # max allowed angular velocity (deg/s) before clamping (tunable)
+        max_deg_per_sec = 180.0
+        # per-frame maximum change (radians)
+        max_delta = np.deg2rad(max_deg_per_sec) / max(1.0, float(self.sample_rate))
+
+        if prev is None:
+            smoothed = rot_angle
+        else:
+            # clamp instantaneous delta
+            delta = rot_angle - prev
+            if delta > max_delta:
+                rot_angle = prev + max_delta
+            elif delta < -max_delta:
+                rot_angle = prev - max_delta
+
+            # exponential smoothing (keep reasonably responsive)
+            alpha_s = 0.7
+            smoothed = alpha_s * rot_angle + (1.0 - alpha_s) * prev
+
+        # store for next frame
+        self._prev_rot_angle = smoothed
+
+        # use smoothed angle for output
+        rot_angle = smoothed
+
+        if self.debug:
+            print("Rotation angle (degrees):", np.degrees(palm_rot), "->", np.degrees(rot_angle))
+            # print("Flexion angle (degrees):", palm_flex, "->", np.degrees(flex_angle))
+
+        self.currentSimRotAngles.append(rot_angle)
+        # self.currentSimFlexAngles.append(flex_angle)
+
+        # return {39: rot_angle, 40: flex_angle}
+        return {39: rot_angle}
+        # return {40: flex_angle}
+
+    # * Main entry point: converts raw sensor frame to URDF joint angles.
+    def frame_to_joint_angles(self, frame):
+        """
+        Main entry point: converts raw sensor frame to URDF joint angles.
+        
+        Args:
+            frame: raw sensor data array
+        
+        Returns:
+            dict: {joint_id: angle_in_radians} for all joints
+        """
+        # > Process sensor data and update quaternions
+        self._process_packet(frame)
+        
+        # > Compute Euler angles from Madgwick quaternions
+        self.eulerAngles = self._madg_to_euler()
+        
+        if not self.calibrated:
+            return self._fallback_joint_mapping()
+
+        # > Compute joint angles
+        palm_angles = self._palm_to_joint_angles(alpha=0.3)
+        # finger_angles = self._finger_to_joint_angles()
+
+        # > Combine all joints
+        joint_angles = {}
+        joint_angles.update(palm_angles)
+        # joint_angles.update(finger_angles)
+        
+        # # Optional: global temporal smoothing
+        # if not hasattr(self, 'prev_joint_angles'):
+        #     self.prev_joint_angles = joint_angles.copy()
+        # else:
+        #     alpha_global = 0.5
+        #     for j in joint_angles:
+        #         joint_angles[j] = (alpha_global * joint_angles[j] + 
+        #                         (1 - alpha_global) * self.prev_joint_angles.get(j, joint_angles[j]))
+        #     self.prev_joint_angles = joint_angles.copy()
+        
+        return joint_angles
+
+    # * Fallback joint mapping before calibration.
+    def _fallback_joint_mapping(self):
+        joints = {}
+        eulers = self._madg_to_euler()
+        palm_roll, palm_pitch, _ = eulers[0]
+        joints[39] = np.clip(palm_roll * self.wrist_scale, -1, 1)
+        joints[40] = np.clip(palm_pitch * self.wrist_scale, -1, 1)
+
+        for i, fname in enumerate(self.FINGER_NAMES):
+            _, pitch, _ = eulers[i + 1]
+            norm_pitch = np.clip(pitch / 90.0, 0, 1)
+            j = self.finger_joint_mapping[fname]
+            r = self.joint_ranges[fname]
+            joints[j[0]] = norm_pitch * r[0]
+            joints[j[1]] = norm_pitch * r[1]
+            joints[j[2]] = norm_pitch * r[2]
+        return joints
+
+    # todo Change this to smooth individual angles, for use with palm and fingers
+    def _temporal_smooth_palm_angles(self, roll_angle, flex_angle, alpha=0.3):
+        """Temporal smoothing for palm angles."""
+        current_angles = np.array([roll_angle, flex_angle])
+        if not hasattr(self, "_prev_palm_angles"):
+            self._prev_palm_angles = current_angles
+        else:
+            self._prev_palm_angles = alpha * current_angles + (1 - alpha) * self._prev_palm_angles
+        
+        joint_roll, joint_flex = self._prev_palm_angles
+        
+        if self.debug:
+            print(f"Palm: Roll={np.degrees(joint_roll):.1f}°, Flex={np.degrees(joint_flex):.1f}°")
+        
+        return joint_roll, joint_flex
+    
+    #endregion
+
+# region STATUS & UTILITIES
+    # --------------------------------------------------------
+    # ------------------ STATUS & UTILITIES ------------------
+    # --------------------------------------------------------
+    def getEuler(self):
+        """Return current Euler angles as dictionary."""
+        return {
+            "Palm": self.euler[0],
+            "Fingers": {name: self.euler[i + 1] for i, name in enumerate(self.FINGER_NAMES)}
+        }
+
+    def getQuats(self):
+        """Return current quaternions as dictionary."""
+        return {
+            "Palm": self.palmQuat_CalibratedFrame,
+            "Fingers": {name: self.fingerQuats_CalibratedFrame[i] for i, name in enumerate(self.FINGER_NAMES)}
+        }
+
+    def get_calibration_status(self):
+        if not self.calibrated:
+            return "Not calibrated"
+        msg = "Calibration ranges:\n"
+        for i, name in enumerate(["Palm"] + self.FINGER_NAMES):
+            s, f = np.array(self.SplayPosEuler[i]), np.array(self.FistPosEuler[i])
+            msg += f"{name}: Pitch range = {(s[1] - f[1]):.2f}°\n"
+        return msg
+
+    def plotHandAxes(self):
+        axes1 = self.SplayAxis
+        axes2 = self.RollAxis
+        axes3 = self.FlexAxis
+
+        fig = plt.figure()
+        ax = fig.add_subplot(111, projection='3d')
+
+        origin = np.zeros(3)
+
+        # Plot world axes in light grey
+        # ax.quiver(*origin, *world_x, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World X')
+        # ax.quiver(*origin, *world_y, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World Y')
+        # ax.quiver(*origin, *world_z, color='lightgrey', linewidth=1, arrow_length_ratio=0.1, label='World Z')
+
+        # Plot your three vectors
+        ax.quiver(*origin, *axes1, color='r', linewidth=2, arrow_length_ratio=0.1, label='Splay Axis')
+        ax.quiver(*origin, *axes2, color='g', linewidth=2, arrow_length_ratio=0.1, label='Roll Axis')
+        ax.quiver(*origin, *axes3, color='b', linewidth=2, arrow_length_ratio=0.1, label='Flex Axis')
+
+        # Set axes limits and labels
+        ax.set_xlim([-1, 1])
+        ax.set_ylim([-1, 1])
+        ax.set_zlim([-1, 1])
+        ax.set_xlabel('X')
+        ax.set_ylabel('Y')
+        ax.set_zlabel('Z')
+        ax.set_box_aspect([1,1,1])
+
+        ax.legend()
+        plt.show()
+
+    # * Reset Madgwick filters to identity.
+    def _reset_filters(self):
+        # if not self.calibrated:
+        #     self.madgBeta = 0.1
+        #     self.madgZeta = 0.01
+        # else:
+        #     self.madgBeta = 0.033
+        #     self.madgZeta = 0.003
+        
+        # Reset palm filter
+        self.madgwickPalm = Madgwick(beta = self.madgBeta, frequency=self.sample_rate)
+        self.palmQuat_WorldFrame = np.array([0.0, 0.0, 0.0, 1.0])  # [x,y,z,w] identity
+        self.betaTestQuaternions = []
+
+        # Reset quaternion continuity tracking for both world and calibrated frames
+        self._prev_palm_quat = None
+        self._prev_calib_quat = None
+
+    # * Dynamically update sample rate for Madgwick filters.
+    def update_sample_rate(self, new_rate):
+        """Update the sample rate for all Madgwick filters."""
+        self.sample_rate = new_rate
+        
+        # > Update palm sample rate
+        self.madgwickPalm.frequency = new_rate
+
+    def append_arrays_to_csv(self, filename, *arrays):
+        if len(arrays) == 0:
+            raise ValueError("At least one array is required.")
+        if len(arrays) > 10:
+            raise ValueError("Maximum of 10 arrays allowed.")
+
+        length = len(arrays[0])
+        if not all(len(a) == length for a in arrays):
+            raise ValueError("All arrays must have the same length.")
+
+        # Convert arrays to string-formatted columns
+        new_cols = []
+        for a in arrays:
+            col = []
+            for val in a:
+                if np.ndim(val) > 0:
+                    col.append("[" + " ".join(map(str, np.ravel(val))) + "]")
+                else:
+                    col.append(str(val))
+            new_cols.append(col)
+
+        # If file exists, load and append columns
+        if os.path.exists(filename):
+            with open(filename, "r") as f:
+                reader = csv.reader(f)
+                rows = list(reader)
+
+            if len(rows) != length:
+                raise ValueError("New data must have the same number of rows as existing file.")
+
+            for i in range(length):
+                rows[i].extend([col[i] for col in new_cols])
+        else:
+            # Create new rows
+            rows = [[col[i] for col in new_cols] for i in range(length)]
+
+        # Write updated data back
+        with open(filename, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerows(rows)
+
+    def csv_to_arrays(self, filename):
+        arrays = []
+
+        with open(filename, "r") as f:
+            reader = csv.reader(f)
+            rows = list(reader)
+
+        # Transpose rows to get columns
+        cols = list(zip(*rows))
+
+        for col in cols:
+            parsed = []
+            for cell in col:
+                cell = cell.strip()
+                if cell.startswith("[") and cell.endswith("]"):
+                    # Parse vector form like [x y z w]
+                    nums = re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", cell)
+                    parsed.append(np.array(nums, dtype=float))
+                else:
+                    parsed.append(float(cell))
+            arrays.append(np.array(parsed, dtype=object))
+
+        return arrays
+
+    # arrays = csv_to_arrays("output.csv")
+    # a, b = arrays  # unpack if known number of columns
+
+    # a = np.array([1, 2, 3])
+    # b = np.array([[4, 5], [6, 7], [8, 9]])
+
+    # self.append_arrays_to_csv("output.csv", a)
+    # self.append_arrays_to_csv("output.csv", b)
+
+    def append_sim_data(self, filename):
+        self.append_arrays_to_csv(
+            filename,
+            np.array(self.currentSimWorldQuats),
+            np.array(self.currentSimCalibQuats),
+            np.array(self.currentSimRotAngles),
+            # np.array(self.currentSimFlexAngles)
+        )
+
+    def smooth_angular_diffs(self, allAngularDiffCollated, alpha=0.1):
+        """
+        Smooth angular differences using exponential moving average (EMA).
+        
+        Parameters:
+            allAngularDiffCollated: list of lists, each inner list = angular differences for one beta
+            alpha: smoothing factor, 0 < alpha <= 1
+                smaller alpha = more smoothing, larger alpha = more responsive
+                
+        Returns:
+            smoothed_data: np.array of same shape as input
+        """
+        allAngularDiffCollated = np.array(allAngularDiffCollated)
+        smoothed_data = np.zeros_like(allAngularDiffCollated)
+        
+        for i in range(allAngularDiffCollated.shape[0]):  # iterate over betas
+            series = allAngularDiffCollated[i]
+            ema = np.zeros_like(series)
+            ema[0] = series[0]  # initialize first value
+            for t in range(1, len(series)):
+                ema[t] = alpha * series[t] + (1 - alpha) * ema[t-1]
+            smoothed_data[i] = ema
+        
+        return smoothed_data
+    
+    def plotCalibrationData(self):
+        import numpy as np
+        import matplotlib.pyplot as plt
+        from mpl_toolkits.mplot3d import Axes3D
+        from scipy.spatial.transform import Rotation as R
+        import matplotlib.patches as patches
+
+        def quaternion_to_rotation_matrix(q):
+            """Convert quaternion [w, x, y, z] to rotation matrix"""
+            return R.from_quat([q[1], q[2], q[3], q[0]]).as_matrix()
+
+        def plot_frame(ax, rotation_matrix, origin=[0, 0, 0], scale=1.0, label="", alpha=0.8):
+            """Plot a coordinate frame as a solid colored cube"""
+            from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+            origin = np.array(origin)
+            
+            # Define cube vertices in local coordinate system (unit cube)
+            cube_size = scale * 0.5  # Half-size for centered cube
+            local_vertices = np.array([
+                [-cube_size, -cube_size, -cube_size],  # 0: bottom-left-back
+                [cube_size, -cube_size, -cube_size],   # 1: bottom-right-back
+                [cube_size, cube_size, -cube_size],    # 2: bottom-right-front
+                [-cube_size, cube_size, -cube_size],   # 3: bottom-left-front
+                [-cube_size, -cube_size, cube_size],   # 4: top-left-back
+                [cube_size, -cube_size, cube_size],    # 5: top-right-back
+                [cube_size, cube_size, cube_size],     # 6: top-right-front
+                [-cube_size, cube_size, cube_size]     # 7: top-left-front
+            ])
+            
+            # Transform vertices by rotation matrix and translate to origin
+            world_vertices = np.array([origin + rotation_matrix @ vertex for vertex in local_vertices])
+            
+            # Define faces as lists of vertex indices (counter-clockwise when viewed from outside)
+            faces = [
+                [world_vertices[4], world_vertices[5], world_vertices[6], world_vertices[7]],  # Top face (red)
+                [world_vertices[0], world_vertices[3], world_vertices[2], world_vertices[1]],  # Bottom face (blue)
+                [world_vertices[1], world_vertices[2], world_vertices[6], world_vertices[5]],  # Right face (no color)
+                [world_vertices[0], world_vertices[4], world_vertices[7], world_vertices[3]],  # Left face (no color)
+                [world_vertices[2], world_vertices[3], world_vertices[7], world_vertices[6]],  # Front face (no color)
+                [world_vertices[0], world_vertices[1], world_vertices[5], world_vertices[4]]   # Back face (no color)
+            ]
+            
+            # Define colors for each face
+            face_colors = ['red', 'blue', 'white', 'white', 'white', 'white']
+            
+            # Create and add the solid faces
+            for i, (face, color) in enumerate(zip(faces, face_colors)):
+                poly3d = [[face[j] for j in range(len(face))]]
+                ax.add_collection3d(Poly3DCollection(poly3d, facecolors=color, alpha=alpha, edgecolors='black', linewidths=0.5))
+            
+            # Add position label above the cube
+            if label:
+                top_center = origin + rotation_matrix @ np.array([0, 0, cube_size * 1.5])
+                ax.text(top_center[0], top_center[1], top_center[2], label, 
+                    fontsize=10, ha='center', weight='bold',
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
+
+
+        world_quats = {
+            'Flat Palm': self.palmQuatFlat_WorldFrame,
+            'Right Tilt': self.palmQuatRight_WorldFrame,
+            'Left Tilt': self.palmQuatLeft_WorldFrame,
+            'Upside Down': self.palmQuatUpsideDown_WorldFrame
+        }
+        
+        # Calibrated frame quaternions [w, x, y, z]
+        cal_quats = {
+            'Flat Palm': self.flatQuat_Calibrated,
+            'Right Tilt': self.palmQuatRight_CalibratedFrame,
+            'Left Tilt': self.palmQuatLeft_CalibratedFrame,
+            'Upside Down': self.palmQuatUpsideDown_CalibratedFrame
+        }
+        
+        # Calibration angles
+        angles = {
+            'Right Tilt': self.angles_right,
+            'Left Tilt': self.angles_left,
+            'Upside Down': self.angles_upside_down
+        }
+        
+        # Create figure with subplots
+        fig = plt.figure(figsize=(20, 12))
+        
+        # 1. World Frame Orientations (3D)
+        ax1 = fig.add_subplot(2, 4, 1, projection='3d')
+        ax1.set_title('World Frame Orientations', fontsize=14, weight='bold')
+        
+        positions = [[0, 0, 0], [3, 0, 0], [0, 3, 0], [3, 3, 0]]
+        
+        for i, (name, quat) in enumerate(world_quats.items()):
+            rot_mat = quaternion_to_rotation_matrix(quat)
+            plot_frame(ax1, rot_mat, positions[i], scale=1.2, label=name, alpha=0.8)
+        
+        ax1.set_xlim([-2, 5])
+        ax1.set_ylim([-2, 5])
+        ax1.set_zlim([-2, 3])
+        ax1.set_xlabel('X')
+        ax1.set_ylabel('Y')
+        ax1.set_zlabel('Z')
+        
+        # 2. Calibrated Frame Orientations (3D)
+        ax2 = fig.add_subplot(2, 4, 2, projection='3d')
+        ax2.set_title('Calibrated Frame Orientations', fontsize=14, weight='bold')
+        
+        for i, (name, quat) in enumerate(cal_quats.items()):
+            rot_mat = quaternion_to_rotation_matrix(quat)
+            plot_frame(ax2, rot_mat, positions[i], scale=1.2, label=name, alpha=0.8)
+        
+        ax2.set_xlim([-2, 5])
+        ax2.set_ylim([-2, 5])
+        ax2.set_zlim([-2, 3])
+        ax2.set_xlabel('X')
+        ax2.set_ylabel('Y')
+        ax2.set_zlabel('Z')
+        
+        # 3. Euler Angles Comparison (Bar Chart)
+        ax3 = fig.add_subplot(2, 4, 3)
+        ax3.set_title('Calibration Euler Angles', fontsize=14, weight='bold')
+        
+        positions_bar = np.arange(len(angles))
+        width = 0.25
+        
+        roll_vals = [angles[name][0] for name in angles.keys()]
+        pitch_vals = [angles[name][1] for name in angles.keys()]
+        yaw_vals = [angles[name][2] for name in angles.keys()]
+        
+        ax3.bar(positions_bar - width, roll_vals, width, label='Roll', alpha=0.8, color='red')
+        ax3.bar(positions_bar, pitch_vals, width, label='Pitch', alpha=0.8, color='green')
+        ax3.bar(positions_bar + width, yaw_vals, width, label='Yaw', alpha=0.8, color='blue')
+        
+        ax3.set_xlabel('Calibration Position')
+        ax3.set_ylabel('Angle (degrees)')
+        ax3.set_xticks(positions_bar)
+        ax3.set_xticklabels(['Right Tilt', 'Left Tilt', 'Upside Down'], rotation=45)
+        ax3.legend()
+        ax3.grid(True, alpha=0.3)
+        
+        # 4. Quaternion Components Comparison
+        ax4 = fig.add_subplot(2, 4, 4)
+        ax4.set_title('World Frame Quaternion Components', fontsize=14, weight='bold')
+        
+        names = list(world_quats.keys())
+        x_pos = np.arange(len(names))
+        
+        w_vals = [world_quats[name][0] for name in names]
+        x_vals = [world_quats[name][1] for name in names]
+        y_vals = [world_quats[name][2] for name in names]
+        z_vals = [world_quats[name][3] for name in names]
+        
+        width = 0.2
+        ax4.bar(x_pos - 1.5*width, w_vals, width, label='w', alpha=0.8, color='purple')
+        ax4.bar(x_pos - 0.5*width, x_vals, width, label='x', alpha=0.8, color='red')
+        ax4.bar(x_pos + 0.5*width, y_vals, width, label='y', alpha=0.8, color='green')
+        ax4.bar(x_pos + 1.5*width, z_vals, width, label='z', alpha=0.8, color='blue')
+        
+        ax4.set_xlabel('Calibration Position')
+        ax4.set_ylabel('Quaternion Component Value')
+        ax4.set_xticks(x_pos)
+        ax4.set_xticklabels(names, rotation=45)
+        ax4.legend()
+        ax4.grid(True, alpha=0.3)
+        
+        # 5. Calibrated Frame Quaternion Components
+        ax5 = fig.add_subplot(2, 4, 5)
+        ax5.set_title('Calibrated Frame Quaternion Components', fontsize=14, weight='bold')
+        
+        w_vals_cal = [cal_quats[name][0] for name in names]
+        x_vals_cal = [cal_quats[name][1] for name in names]
+        y_vals_cal = [cal_quats[name][2] for name in names]
+        z_vals_cal = [cal_quats[name][3] for name in names]
+        
+        ax5.bar(x_pos - 1.5*width, w_vals_cal, width, label='w', alpha=0.8, color='purple')
+        ax5.bar(x_pos - 0.5*width, x_vals_cal, width, label='x', alpha=0.8, color='red')
+        ax5.bar(x_pos + 0.5*width, y_vals_cal, width, label='y', alpha=0.8, color='green')
+        ax5.bar(x_pos + 1.5*width, z_vals_cal, width, label='z', alpha=0.8, color='blue')
+        
+        ax5.set_xlabel('Calibration Position')
+        ax5.set_ylabel('Quaternion Component Value')
+        ax5.set_xticks(x_pos)
+        ax5.set_xticklabels(names, rotation=45)
+        ax5.legend()
+        ax5.grid(True, alpha=0.3)
+        
+        # 6. Angular Differences Radar Chart
+        ax6 = fig.add_subplot(2, 4, 6, projection='polar')
+        ax6.set_title('Angular Differences from Flat Palm\n(Degrees)', fontsize=14, weight='bold', pad=20)
+        
+        # Calculate angular differences from flat palm
+        flat_rot = R.from_quat([cal_quats['Flat Palm'][1], cal_quats['Flat Palm'][2], 
+                            cal_quats['Flat Palm'][3], cal_quats['Flat Palm'][0]])
+        
+        theta = np.linspace(0, 2*np.pi, len(angles), endpoint=False)
+        
+        for i, (name, angle_set) in enumerate(angles.items()):
+            # Use the magnitude of the angle vector as radius
+            magnitude = np.linalg.norm(angle_set)
+            ax6.plot(theta[i], magnitude, 'o', markersize=10, label=name)
+            ax6.text(theta[i], magnitude + 10, name, ha='center', va='center')
+        
+        ax6.set_ylim(0, 200)
+        ax6.grid(True)
+        
+        # 7. Quaternion Magnitude Check
+        ax7 = fig.add_subplot(2, 4, 7)
+        ax7.set_title('Quaternion Magnitudes (Should be ≈1)', fontsize=14, weight='bold')
+        
+        world_mags = [np.linalg.norm(quat) for quat in world_quats.values()]
+        cal_mags = [np.linalg.norm(quat) for quat in cal_quats.values()]
+        
+        x_pos = np.arange(len(names))
+        ax7.bar(x_pos - 0.2, world_mags, 0.4, label='World Frame', alpha=0.8, color='blue')
+        ax7.bar(x_pos + 0.2, cal_mags, 0.4, label='Calibrated Frame', alpha=0.8, color='red')
+        ax7.axhline(y=1.0, color='green', linestyle='--', label='Unit Quaternion')
+        
+        ax7.set_xlabel('Calibration Position')
+        ax7.set_ylabel('Quaternion Magnitude')
+        ax7.set_xticks(x_pos)
+        ax7.set_xticklabels(names, rotation=45)
+        ax7.legend()
+        ax7.grid(True, alpha=0.3)
+        
+        # 8. Summary Statistics
+        ax8 = fig.add_subplot(2, 4, 8)
+        ax8.axis('off')
+        ax8.set_title('Calibration Summary', fontsize=14, weight='bold')
+        
+        # Create summary text
+        summary_text = """
+    CALIBRATION ANALYSIS:
+
+    Quaternion Magnitudes:
+    • World Frame: {:.3f} - {:.3f}
+    • Calibrated Frame: {:.3f} - {:.3f}
+
+    Max Angular Differences:
+    • Right Tilt: {:.1f}°
+    • Left Tilt: {:.1f}°  
+    • Upside Down: {:.1f}°
+
+    Calibration Quality:
+    • All quaternions normalized: {}
+    • Max deviation from unit: {:.4f}
+        """.format(
+            min(world_mags), max(world_mags),
+            min(cal_mags), max(cal_mags),
+            np.linalg.norm(angles['Right Tilt']),
+            np.linalg.norm(angles['Left Tilt']),
+            np.linalg.norm(angles['Upside Down']),
+            "✓" if all(abs(m - 1.0) < 0.01 for m in world_mags + cal_mags) else "✗",
+            max([abs(m - 1.0) for m in world_mags + cal_mags])
+        )
+        
+        ax8.text(0.1, 0.9, summary_text, transform=ax8.transAxes, fontsize=10,
+                verticalalignment='top', fontfamily='monospace',
+                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+        
+        plt.tight_layout()
+        plt.savefig('calibration_visualization.png', dpi=300, bbox_inches='tight')
+        plt.show()
+
+    def plot_recorded_quaternion_euler_angles(self, csv_filename):
+        """
+        Read recorded quaternion CSV file and plot Euler angles over time.
+        
+        Args:
+            csv_filename: Path to the CSV file created by the record mode
+        """
+        import csv
+        import matplotlib.pyplot as plt
+        from scipy.spatial.transform import Rotation as R
+        
+        # Read CSV data
+        times = []
+        world_quats = []
+        calib_quats = []
+        palm_accels = []
+        palm_gyros = []
+        
+        try:
+            with open(csv_filename, 'r') as csvfile:
+                reader = csv.DictReader(csvfile)
+                
+                for row in reader:
+                    times.append(float(row['Time']))
+                    
+                    # Read world quaternions [x,y,z,w]
+                    world_quat = [
+                        float(row['World_Quat_X']),
+                        float(row['World_Quat_Y']),
+                        float(row['World_Quat_Z']),
+                        float(row['World_Quat_W'])
+                    ]
+                    world_quats.append(world_quat)
+                    
+                    # Read calibrated quaternions [x,y,z,w]
+                    calib_quat = [
+                        float(row['Calib_Quat_X']),
+                        float(row['Calib_Quat_Y']),
+                        float(row['Calib_Quat_Z']),
+                        float(row['Calib_Quat_W'])
+                    ]
+                    calib_quats.append(calib_quat)
+                    
+                    # Read palm accelerometer data [x,y,z]
+                    palm_accel = [
+                        float(row['Palm_Acc_X']),
+                        float(row['Palm_Acc_Y']),
+                        float(row['Palm_Acc_Z'])
+                    ]
+                    palm_accels.append(palm_accel)
+                    
+                    # Read palm gyroscope data [x,y,z]
+                    palm_gyro = [
+                        float(row['Palm_Gyr_X']),
+                        float(row['Palm_Gyr_Y']),
+                        float(row['Palm_Gyr_Z'])
+                    ]
+                    palm_gyros.append(palm_gyro)
+                    
+        except FileNotFoundError:
+            print(f"Error: Could not find file '{csv_filename}'")
+            return
+        except Exception as e:
+            print(f"Error reading CSV file: {e}")
+            return
+        
+        if len(times) == 0:
+            print("No data found in CSV file")
+            return
+            
+        # Convert to numpy arrays
+        times = np.array(times)
+        world_quats = np.array(world_quats)
+        calib_quats = np.array(calib_quats)
+        palm_accels = np.array(palm_accels)
+        palm_gyros = np.array(palm_gyros)
+        
+        # Convert quaternions to Euler angles
+        world_eulers = []
+        calib_eulers = []
+        
+        for quat in world_quats:
+            try:
+                rot = R.from_quat(quat)
+                euler = rot.as_euler('YZX', degrees=True)  # Same order as your Hand class
+                world_eulers.append(euler)
+            except:
+                world_eulers.append([0, 0, 0])  # Default if quaternion is invalid
+        
+        for quat in calib_quats:
+            try:
+                rot = R.from_quat(quat)
+                euler = rot.as_euler('YZX', degrees=True)  # Same order as your Hand class
+                calib_eulers.append(euler)
+            except:
+                calib_eulers.append([0, 0, 0])  # Default if quaternion is invalid
+        
+        world_eulers = np.array(world_eulers)
+        calib_eulers = np.array(calib_eulers)
+        
+        # Calculate accelerometer-based orientation angles
+        # Normalize accelerometer vectors
+        accel_norms = np.linalg.norm(palm_accels, axis=1)
+        accel_normalized = palm_accels / accel_norms[:, np.newaxis]
+        
+        # Calculate tilt angles from accelerometer
+        # Roll: rotation about X-axis (tilt left/right)
+        accel_roll = np.degrees(np.arctan2(accel_normalized[:, 1], accel_normalized[:, 2]))
+        
+        # Pitch: rotation about Y-axis (tilt forward/back)  
+        accel_pitch = np.degrees(np.arctan2(-accel_normalized[:, 0], 
+                                           np.sqrt(accel_normalized[:, 1]**2 + accel_normalized[:, 2]**2)))
+        
+        # For yaw, we can't determine it from accelerometer alone, so we'll use gyroscope integration
+        # Simple integration of gyroscope Z-axis for yaw estimate
+        dt_values = np.diff(times)
+        dt_values = np.append(dt_values, dt_values[-1])  # Repeat last dt for same length
+        accel_yaw = np.cumsum(palm_gyros[:, 2] * dt_values)  # Integrate gyro Z for yaw estimate
+        accel_yaw = np.degrees(accel_yaw)
+        
+        accel_eulers = np.column_stack([accel_roll, accel_pitch, accel_yaw])
+        
+        # Create plots with 3 rows for quaternion world, quaternion calibrated, and accelerometer comparison
+        fig, axes = plt.subplots(3, 3, figsize=(15, 15))
+        fig.suptitle(f'Orientation Analysis: Quaternion vs Accelerometer\nFile: {csv_filename}', fontsize=16, fontweight='bold')
+        
+        euler_labels = ['Roll (Y)', 'Pitch (Z)', 'Yaw (X)']
+        colors = ['red', 'green', 'blue']
+        
+        # Plot World Frame Euler angles
+        for i in range(3):
+            axes[0, i].plot(times, world_eulers[:, i], color=colors[i], linewidth=2, label=f'World {euler_labels[i]}')
+            axes[0, i].set_title(f'World Frame - {euler_labels[i]}')
+            axes[0, i].set_xlabel('Time (s)')
+            axes[0, i].set_ylabel('Angle (degrees)')
+            axes[0, i].grid(True, alpha=0.3)
+            axes[0, i].legend()
+            
+            # Add statistics
+            mean_angle = np.mean(world_eulers[:, i])
+            std_angle = np.std(world_eulers[:, i])
+            min_angle = np.min(world_eulers[:, i])
+            max_angle = np.max(world_eulers[:, i])
+            range_angle = max_angle - min_angle
+            
+            stats_text = f'Mean: {mean_angle:.1f}°\nStd: {std_angle:.1f}°\nRange: {range_angle:.1f}°'
+            axes[0, i].text(0.02, 0.98, stats_text, transform=axes[0, i].transAxes, 
+                           verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.8),
+                           fontsize=8)
+        
+        # Plot Calibrated Frame Euler angles  
+        for i in range(3):
+            axes[1, i].plot(times, calib_eulers[:, i], color=colors[i], linewidth=2, label=f'Calibrated {euler_labels[i]}')
+            axes[1, i].set_title(f'Calibrated Frame - {euler_labels[i]}')
+            axes[1, i].set_xlabel('Time (s)')
+            axes[1, i].set_ylabel('Angle (degrees)')
+            axes[1, i].grid(True, alpha=0.3)
+            axes[1, i].legend()
+            
+            # Add statistics
+            mean_angle = np.mean(calib_eulers[:, i])
+            std_angle = np.std(calib_eulers[:, i])
+            min_angle = np.min(calib_eulers[:, i])
+            max_angle = np.max(calib_eulers[:, i])
+            range_angle = max_angle - min_angle
+            
+            stats_text = f'Mean: {mean_angle:.1f}°\nStd: {std_angle:.1f}°\nRange: {range_angle:.1f}°'
+            axes[1, i].text(0.02, 0.98, stats_text, transform=axes[1, i].transAxes, 
+                           verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.8),
+                           fontsize=8)
+        
+        # Plot Accelerometer-based orientation angles with quaternion comparison
+        accel_labels = ['Roll (Accel)', 'Pitch (Accel)', 'Yaw (Gyro Int)']
+        for i in range(3):
+            # Plot accelerometer-based angles
+            axes[2, i].plot(times, accel_eulers[:, i], color=colors[i], linewidth=2, alpha=0.8, label=accel_labels[i])
+            # Overlay calibrated quaternion angles for comparison
+            axes[2, i].plot(times, calib_eulers[:, i], color=colors[i], linewidth=1, linestyle='--', alpha=0.6, label=f'Quat {euler_labels[i]}')
+            
+            axes[2, i].set_title(f'Accelerometer vs Quaternion - {euler_labels[i]}')
+            axes[2, i].set_xlabel('Time (s)')
+            axes[2, i].set_ylabel('Angle (degrees)')
+            axes[2, i].grid(True, alpha=0.3)
+            axes[2, i].legend()
+            
+            # Add statistics for accelerometer data
+            mean_accel = np.mean(accel_eulers[:, i])
+            std_accel = np.std(accel_eulers[:, i])
+            range_accel = np.max(accel_eulers[:, i]) - np.min(accel_eulers[:, i])
+            
+            # Calculate difference between methods
+            diff = accel_eulers[:, i] - calib_eulers[:, i]
+            mean_diff = np.mean(diff)
+            std_diff = np.std(diff)
+            
+            stats_text = f'Accel: Mean={mean_accel:.1f}°, Std={std_accel:.1f}°\nDiff: Mean={mean_diff:.1f}°, Std={std_diff:.1f}°'
+            axes[2, i].text(0.02, 0.98, stats_text, transform=axes[2, i].transAxes, 
+                           verticalalignment='top', bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8),
+                           fontsize=8)
+        
+        plt.tight_layout()
+        plt.suptitle(f'Quaternion vs Accelerometer Orientation Analysis - {os.path.basename(csv_filename)}', 
+                     fontsize=14, fontweight='bold', y=0.99)
+        plt.subplots_adjust(top=0.95, hspace=0.3, wspace=0.3)
+        
+        # Save plot
+        plot_filename = csv_filename.replace('.csv', '_euler_plot.png')
+        plt.savefig(plot_filename, dpi=300, bbox_inches='tight')
+        print(f"Euler angle plot saved as: {plot_filename}")
+        
+        plt.show()
+        
+        # Print summary statistics
+        print(f"\n=== RECORDING SUMMARY ===")
+        print(f"Duration: {times[-1]:.2f} seconds")
+        print(f"Samples: {len(times)}")
+        print(f"Average sample rate: {len(times)/times[-1]:.1f} Hz")
+        
+        print(f"\n=== WORLD FRAME EULER ANGLES ===")
+        for i, label in enumerate(euler_labels):
+            print(f"{label}: Mean={np.mean(world_eulers[:, i]):.1f}°, Std={np.std(world_eulers[:, i]):.1f}°, Range={np.max(world_eulers[:, i])-np.min(world_eulers[:, i]):.1f}°")
+        
+        print(f"\n=== CALIBRATED FRAME EULER ANGLES ===")
+        for i, label in enumerate(euler_labels):
+            print(f"{label}: Mean={np.mean(calib_eulers[:, i]):.1f}°, Std={np.std(calib_eulers[:, i]):.1f}°, Range={np.max(calib_eulers[:, i])-np.min(calib_eulers[:, i]):.1f}°")
+
+    def _smooth_euler_angles(self, euler_angles, alpha=0.1):
+        """
+        Smooth Euler angles using exponential moving average (EMA).
+        
+        Parameters:
+            euler_angles: np.array of shape (N, 3) where N = number of samples
+            alpha: smoothing factor, 0 < alpha <= 1
+                smaller alpha = more smoothing, larger alpha = more responsive
+        """
+        if len(euler_angles) == 0:
+            return
+            
+        smoothed_angles = np.zeros_like(euler_angles)
+        smoothed_angles[0] = euler_angles[0]  # Initialize first value
+        
+        for t in range(1, len(euler_angles)):
+            smoothed_angles[t] = alpha * euler_angles[t] + (1 - alpha) * smoothed_angles[t-1]
+        
+        # Update the input array in place
+        euler_angles[:, :] = smoothed_angles
+
+# region LIVE SMOOTHING FUNCTIONS
+    # --------------------------------------------------------
+    # --------------- LIVE SMOOTHING FUNCTIONS ---------------
+    # --------------------------------------------------------
+    
+    def _init_live_smoothing(self):
+        """Initialize live smoothing state variables"""
+        if not hasattr(self, '_live_smoothing_initialized'):
+            # EMA state
+            self._ema_prev = None
+            
+            # Kalman filter state  
+            self._kalman_state = None
+            self._kalman_covariance = None
+            
+            # Savitzky-Golay buffer
+            self._savgol_buffer = None
+            self._savgol_buffer_size = 11  # Default window size
+            
+            # Gaussian filter buffer
+            self._gaussian_buffer = None
+            self._gaussian_buffer_size = 15  # Default buffer size
+            
+            # Median filter buffer
+            self._median_buffer = None
+            self._median_buffer_size = 7  # Default window size
+            
+            self._live_smoothing_initialized = True
+
+    def reset_live_smoothing(self):
+        """Reset all live smoothing state variables"""
+        self._ema_prev = None
+        self._kalman_state = None
+        self._kalman_covariance = None
+        self._savgol_buffer = None
+        self._gaussian_buffer = None
+        self._median_buffer = None
+        if hasattr(self, '_live_smoothing_initialized'):
+            del self._live_smoothing_initialized
+
+    def smooth_live_ema(self, new_data, alpha=None):
+        """
+        Apply EMA smoothing to live incoming data.
+        
+        Parameters:
+            new_data: np.array of shape (n,) - new data point(s)
+            alpha: smoothing factor, uses self.smoothAlpha if None
+            
+        Returns:
+            smoothed_data: np.array of same shape as new_data
+        """
+        self._init_live_smoothing()
+        
+        if alpha is None:
+            alpha = self.smoothAlpha
+            
+        new_data = np.atleast_1d(new_data)
+        
+        if self._ema_prev is None:
+            # Initialize with first data point
+            self._ema_prev = new_data.copy()
+            return new_data.copy()
+        
+        # Apply EMA: smoothed = alpha * new + (1 - alpha) * prev
+        smoothed = alpha * new_data + (1 - alpha) * self._ema_prev
+        self._ema_prev = smoothed.copy()
+        
+        return smoothed
+
+    def smooth_live_kalman(self, new_data, alpha=None):
+        """
+        Apply 1D Kalman filter to live incoming data.
+        
+        Parameters:
+            new_data: np.array of shape (n,) - new data point(s)
+            alpha: controls noise ratio, uses self.smoothAlpha if None
+            
+        Returns:
+            smoothed_data: np.array of same shape as new_data
+        """
+        self._init_live_smoothing()
+        
+        if alpha is None:
+            alpha = self.smoothAlpha
+            
+        new_data = np.atleast_1d(new_data)
+        
+        # Process noise and measurement noise
+        Q = (1 - alpha) * 0.1  # Process noise
+        R = alpha * 0.1        # Measurement noise
+        
+        if self._kalman_state is None:
+            # Initialize Kalman filter
+            self._kalman_state = new_data.copy()
+            self._kalman_covariance = np.ones_like(new_data)
+            return new_data.copy()
+        
+        # Predict step
+        predicted_state = self._kalman_state
+        predicted_covariance = self._kalman_covariance + Q
+        
+        # Update step
+        kalman_gain = predicted_covariance / (predicted_covariance + R)
+        self._kalman_state = predicted_state + kalman_gain * (new_data - predicted_state)
+        self._kalman_covariance = (1 - kalman_gain) * predicted_covariance
+        
+        return self._kalman_state.copy()
+
+    def smooth_live_savgol(self, new_data, alpha=None):
+        """
+        Apply Savitzky-Golay filter to live incoming data using a sliding buffer.
+        
+        Parameters:
+            new_data: np.array of shape (n,) - new data point(s)  
+            alpha: controls window size, uses self.smoothAlpha if None
+            
+        Returns:
+            smoothed_data: np.array of same shape as new_data
+        """
+        self._init_live_smoothing()
+        
+        if alpha is None:
+            alpha = self.smoothAlpha
+            
+        new_data = np.atleast_1d(new_data)
+        
+        # Adjust buffer size based on alpha
+        buffer_size = max(5, int((1 - alpha) * 20) + 5)
+        if buffer_size % 2 == 0:
+            buffer_size += 1  # Must be odd
+        
+        if self._savgol_buffer is None:
+            # Initialize buffer
+            self._savgol_buffer_size = buffer_size
+            self._savgol_buffer = np.zeros((buffer_size, len(new_data)))
+            self._savgol_buffer[0] = new_data
+            return new_data.copy()
+        
+        # Update buffer size if needed
+        if buffer_size != self._savgol_buffer_size:
+            old_buffer = self._savgol_buffer
+            self._savgol_buffer_size = buffer_size
+            self._savgol_buffer = np.zeros((buffer_size, len(new_data)))
+            # Copy as much old data as possible
+            copy_size = min(buffer_size - 1, old_buffer.shape[0])
+            if copy_size > 0:
+                self._savgol_buffer[-copy_size:] = old_buffer[-copy_size:]
+        
+        # Add new data to buffer (shift and add)
+        self._savgol_buffer[:-1] = self._savgol_buffer[1:]
+        self._savgol_buffer[-1] = new_data
+        
+        try:
+            from scipy.signal import savgol_filter
+            # Apply Savitzky-Golay filter to the center point
+            if len(self._savgol_buffer) >= 5:
+                smoothed_column = np.zeros(len(new_data))
+                for i in range(len(new_data)):
+                    column_data = self._savgol_buffer[:, i]
+                    smoothed_data = savgol_filter(column_data, len(column_data), polyorder=2)
+                    # Return the middle (most recent) value
+                    smoothed_column[i] = smoothed_data[-1]
+                return smoothed_column
+            else:
+                # Not enough data yet, return EMA
+                return self.smooth_live_ema(new_data, alpha)
+        except ImportError:
+            # Fallback to EMA
+            return self.smooth_live_ema(new_data, alpha)
+
+    def smooth_live_gaussian(self, new_data, alpha=None):
+        """
+        Apply Gaussian filter to live incoming data using a sliding buffer.
+        
+        Parameters:
+            new_data: np.array of shape (n,) - new data point(s)
+            alpha: controls smoothing strength, uses self.smoothAlpha if None
+            
+        Returns:
+            smoothed_data: np.array of same shape as new_data
+        """
+        self._init_live_smoothing()
+        
+        if alpha is None:
+            alpha = self.smoothAlpha
+            
+        new_data = np.atleast_1d(new_data)
+        
+        # Buffer size and sigma based on alpha
+        buffer_size = max(10, int((1 - alpha) * 30) + 5)
+        sigma = (1 - alpha) * 3
+        
+        if self._gaussian_buffer is None:
+            # Initialize buffer
+            self._gaussian_buffer_size = buffer_size
+            self._gaussian_buffer = np.zeros((buffer_size, len(new_data)))
+            self._gaussian_buffer[0] = new_data
+            return new_data.copy()
+        
+        # Update buffer size if needed
+        if buffer_size != self._gaussian_buffer_size:
+            old_buffer = self._gaussian_buffer
+            self._gaussian_buffer_size = buffer_size
+            self._gaussian_buffer = np.zeros((buffer_size, len(new_data)))
+            copy_size = min(buffer_size - 1, old_buffer.shape[0])
+            if copy_size > 0:
+                self._gaussian_buffer[-copy_size:] = old_buffer[-copy_size:]
+        
+        # Add new data to buffer
+        self._gaussian_buffer[:-1] = self._gaussian_buffer[1:]
+        self._gaussian_buffer[-1] = new_data
+        
+        try:
+            from scipy.ndimage import gaussian_filter1d
+            # Apply Gaussian filter to each column
+            smoothed_column = np.zeros(len(new_data))
+            for i in range(len(new_data)):
+                column_data = self._gaussian_buffer[:, i]
+                smoothed_data = gaussian_filter1d(column_data, sigma=sigma)
+                smoothed_column[i] = smoothed_data[-1]  # Most recent value
+            return smoothed_column
+        except ImportError:
+            return self.smooth_live_ema(new_data, alpha)
+
+    def smooth_live_median(self, new_data, alpha=None):
+        """
+        Apply median filter followed by EMA to live incoming data.
+        
+        Parameters:
+            new_data: np.array of shape (n,) - new data point(s)
+            alpha: controls filter parameters, uses self.smoothAlpha if None
+            
+        Returns:
+            smoothed_data: np.array of same shape as new_data
+        """
+        self._init_live_smoothing()
+        
+        if alpha is None:
+            alpha = self.smoothAlpha
+            
+        new_data = np.atleast_1d(new_data)
+        
+        # Buffer size based on alpha
+        buffer_size = max(3, int((1 - alpha) * 15) + 3)
+        if buffer_size % 2 == 0:
+            buffer_size += 1
+        
+        if self._median_buffer is None:
+            # Initialize buffer
+            self._median_buffer_size = buffer_size
+            self._median_buffer = np.zeros((buffer_size, len(new_data)))
+            self._median_buffer[0] = new_data
+            return new_data.copy()
+        
+        # Update buffer size if needed
+        if buffer_size != self._median_buffer_size:
+            old_buffer = self._median_buffer
+            self._median_buffer_size = buffer_size
+            self._median_buffer = np.zeros((buffer_size, len(new_data)))
+            copy_size = min(buffer_size - 1, old_buffer.shape[0])
+            if copy_size > 0:
+                self._median_buffer[-copy_size:] = old_buffer[-copy_size:]
+        
+        # Add new data to buffer
+        self._median_buffer[:-1] = self._median_buffer[1:]
+        self._median_buffer[-1] = new_data
+        
+        try:
+            # Apply median filter to each column
+            median_filtered = np.zeros(len(new_data))
+            for i in range(len(new_data)):
+                column_data = self._median_buffer[:, i]
+                median_filtered[i] = np.median(column_data)
+            
+            # Then apply EMA to the median-filtered result
+            return self.smooth_live_ema(median_filtered, alpha)
+        except Exception:
+            return self.smooth_live_ema(new_data, alpha)
+
+    def apply_live_smoothing(self, new_data, method=None, alpha=None):
+        """
+        Apply the specified smoothing method to live incoming data.
+        
+        Parameters:
+            new_data: np.array of shape (n,) - new data point(s)
+            method: str, one of ['ema', 'kalman', 'savgol', 'gaussian', 'median'] 
+                   or None to use self.smoothingFunction
+            alpha: smoothing parameter or None to use self.smoothAlpha
+            
+        Returns:
+            smoothed_data: np.array of same shape as new_data
+        """
+        if method is None:
+            method = self.smoothingFunction
+            
+        if method == 'ema':
+            return self.smooth_live_ema(new_data, alpha)
+        elif method == 'kalman':
+            return self.smooth_live_kalman(new_data, alpha)
+        elif method == 'savgol':
+            return self.smooth_live_savgol(new_data, alpha)
+        elif method == 'gaussian':
+            return self.smooth_live_gaussian(new_data, alpha)
+        elif method == 'median':
+            return self.smooth_live_median(new_data, alpha)
+        else:
+            print(f"Warning: Unknown smoothing method '{method}', using EMA")
+            return self.smooth_live_ema(new_data, alpha)
+
+# endregion
+
+    def _calibrateFromCSV(self, filename):
+        flatSamples, flatTimes = [], []
+        rightSamples, rightTimes = [], []
+        leftSamples, leftTimes = [], []
+        upsideDownSamples, upsideDownTimes = [], []
+
+        with open(filename, mode='r') as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                name = row["Type"]
+                t = float(row["Timestamp"])
+                sample = np.array([float(row[f"Val{i}"]) for i in range(len(row) - 2)])
+                if name == "flat":
+                    flatSamples.append(sample)
+                    flatTimes.append(t)
+                elif name == "right":
+                    rightSamples.append(sample)
+                    rightTimes.append(t)
+                elif name == "left":
+                    leftSamples.append(sample)
+                    leftTimes.append(t)
+                elif name == "upside_down":
+                    upsideDownSamples.append(sample)
+                    upsideDownTimes.append(t)
+
+        # Convert to numpy arrays
+        flatSamples, flatTimes = np.array(flatSamples), np.array(flatTimes)
+        rightSamples, rightTimes = np.array(rightSamples), np.array(rightTimes)
+        leftSamples, leftTimes = np.array(leftSamples), np.array(leftTimes)
+        upsideDownSamples, upsideDownTimes = np.array(upsideDownSamples), np.array(upsideDownTimes)
+
+        # hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
+        self.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+
+    def live_beta_tuning_analysis(self, csv_filename):
+        """
+        Interactive beta tuning analysis tool.
+        Cycles through beta values from 0.01 to 0.91 in steps of 0.01,
+        processes recorded sensor data with each beta value,
+        saves results to CSV, and provides interactive plotting.
+        
+        Args:
+            csv_filename: Path to CSV file containing sensor data recorded with record mode
+        """
+        import csv
+        import matplotlib.pyplot as plt
+        from matplotlib.widgets import Slider
+        from scipy.spatial.transform import Rotation as R
+        
+        print(f"Starting beta tuning analysis for {csv_filename}")
+        
+        # Read sensor data from CSV
+        times = []
+        samples = []
+        palm_accels = []
+        palm_gyros = []
+        palm_mags = []
+        
+        with open(csv_filename, 'r') as csvfile:
+            reader = csv.reader(csvfile)
+            header = next(reader)  # Skip header
+            
+            for row in reader:
+                times.append(float(row[0]))
+                samples.append([float(row[1]), float(row[2]), float(row[3]), 
+                                float(row[4]), float(row[5]), float(row[6]), 
+                                float(row[7]), float(row[8]), float(row[9])])
+                palm_accels.append([float(row[1]), float(row[2]), float(row[3])])
+                palm_gyros.append([float(row[4]), float(row[5]), float(row[6])])
+                palm_mags.append([float(row[7]), float(row[8]), float(row[9])])
+
+        times = np.array(times)
+        samples = np.array(samples)
+        palm_accels = np.array(palm_accels)
+        palm_gyros = np.array(palm_gyros)
+        palm_mags = np.array(palm_mags)
+
+        print(f"Loaded {len(times)} samples over {times[-1]:.2f} seconds")
+        
+        # Calculate sample rate
+        dt_samples = np.diff(times)
+        avg_dt = np.mean(dt_samples)
+        sample_rate = 1.0 / avg_dt
+        print(f"Average sample rate: {sample_rate:.1f} Hz")
+        
+        # Define beta values to test
+        beta_values = np.arange(0.01, 0.91, 0.01)
+        
+        # Dictionary to store results for each beta
+        beta_results = {}
+        
+        print("Processing data with different beta values...")
+        
+        for i, beta in enumerate(beta_values):
+            print(f"\rProcessing beta {beta:.2f} ({i+1}/{len(beta_values)})", end='', flush=True)
+            self.madgBeta = beta
+            self._reset_filters()
+            # Process all samples with this beta value
+            self.betaTestQuaternions = []
+
+            self._calibrateFromCSV("hand_calibration.csv")  # Ensure calibration is set before processing
+            self._processSamples(samples, times)
+            self.betaTestQuaternions = np.array(self.betaTestQuaternions)
+            
+            # Convert to Euler angles
+            rotations = R.from_quat(self.betaTestQuaternions)
+            euler_angles = rotations.as_euler('YZX', degrees=True)
+            
+            # Apply calibration if available
+            if self.calibrated:
+                calibrated_quats = []
+                for q in self.betaTestQuaternions:
+                    calib_rot = self.palmQuat_Calibrated_RotObj_inv * R.from_quat(q)
+                    calibrated_quats.append(calib_rot.as_quat())
+                
+                calibrated_quats = np.array(calibrated_quats)
+                calib_rotations = R.from_quat(calibrated_quats)
+                calib_euler_angles = calib_rotations.as_euler('YZX', degrees=True)
+                
+                # Store the calibrated quaternions for plotting
+                quaternions_for_storage = calibrated_quats
+            else:
+                calib_euler_angles = euler_angles.copy()
+                quaternions_for_storage = self.betaTestQuaternions
+            
+            # Store both smoothed and unsmoothed versions
+            calib_euler_angles_unsmoothed = calib_euler_angles.copy()
+            self._smooth_euler_angles(calib_euler_angles)
+
+            # Store results with calibrated quaternions
+            beta_results[beta] = {
+                'quaternions': quaternions_for_storage,  # These are now calibrated frame quaternions
+                'euler_angles': euler_angles,
+                'calib_euler_angles': calib_euler_angles,
+                'calib_euler_angles_unsmoothed': calib_euler_angles_unsmoothed  # For real-time smoothing
+            }
+        
+        print(f"\nCompleted processing {len(beta_values)} beta values")
+        
+        # Save all beta results to enhanced CSV file
+        output_filename = csv_filename.replace('.csv', '_beta_analysis.csv')
+        
+        print(f"Saving beta analysis results to {output_filename}")
+        
+        with open(output_filename, 'w', newline='') as csvfile:
+            writer = csv.writer(csvfile)
+            
+            # Create extended header
+            header = ['Time', 'Palm_Acc_X', 'Palm_Acc_Y', 'Palm_Acc_Z', 
+                     'Palm_Gyr_X', 'Palm_Gyr_Y', 'Palm_Gyr_Z',
+                     'Palm_Mag_X', 'Palm_Mag_Y', 'Palm_Mag_Z']
+            
+            # Add quaternion columns for each beta value
+            for beta in beta_values:
+                beta_str = f"{beta:.2f}"
+                header.extend([f'Beta{beta_str}_Calib_Quat_X', f'Beta{beta_str}_Calib_Quat_Y', 
+                              f'Beta{beta_str}_Calib_Quat_Z', f'Beta{beta_str}_Calib_Quat_W'])
+            
+            writer.writerow(header)
+            
+            # Write data rows
+            for i in range(len(times)):
+                row = [times[i]] + palm_accels[i].tolist() + palm_gyros[i].tolist() + palm_mags[i].tolist()
+                
+                # Add calibrated quaternions for each beta (already calibrated in beta_results)
+                for beta in beta_values:
+                    calib_quat = beta_results[beta]['quaternions'][i]
+                    row.extend(calib_quat.tolist())
+                
+                writer.writerow(row)
+        
+        print(f"Beta analysis data saved to {output_filename}")
+        
+        # Calculate accelerometer-based orientation for comparison
+        accel_eulers = np.zeros((len(times), 3))
+        
+        for i in range(len(times)):
+            ax, ay, az = palm_accels[i]
+            
+            # Calculate roll and pitch from accelerometer
+            roll = np.arctan2(ay, az) * 180 / np.pi
+            pitch = np.arctan2(-ax, np.sqrt(ay**2 + az**2)) * 180 / np.pi
+            yaw = 0  # Cannot determine yaw from accelerometer alone
+            
+            accel_eulers[i] = [pitch, yaw, roll]  # Swapped: pitch goes to yaw plot, yaw goes to pitch plot
+        
+        # Create interactive plot
+        print("Creating interactive plot...")
+        
+        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+        
+        # Initial beta value
+        initial_beta = 0.35
+        initial_idx = np.argmin(np.abs(beta_values - initial_beta))
+        
+        # Plot setup
+        euler_labels = ['Yaw (Z)', 'Pitch (Y)', 'Roll (X)']
+        colors = ['red', 'green', 'blue']
+        
+        # Create plot lines (will be updated by slider)
+        plot_lines = []
+        accel_lines = []
+        
+        # Define what accelerometer data corresponds to each quaternion angle
+        accel_labels = ['Accelerometer Pitch', 'Accelerometer Yaw (Zero)', 'Accelerometer Roll']
+        
+        for i in range(3):
+            # Comparison with accelerometer plots only
+            line, = axes[i].plot(times, beta_results[beta_values[initial_idx]]['calib_euler_angles'][:, i], 
+                                  color=colors[i], linewidth=2, alpha=0.8, label=f'Quaternion {euler_labels[i]}')
+            accel_line, = axes[i].plot(times, accel_eulers[:, i], color=colors[i], 
+                                        linestyle='--', linewidth=1, alpha=0.6, label=accel_labels[i])
+            
+            axes[i].set_title(f'Quaternion {euler_labels[i]} vs {accel_labels[i]} (Beta={initial_beta:.2f})')
+            axes[i].set_xlabel('Time (s)')
+            axes[i].set_ylabel('Angle (degrees)')
+            axes[i].grid(True, alpha=0.3)
+            axes[i].legend()
+            plot_lines.append(line)
+            accel_lines.append(accel_line)
+        
+        plt.tight_layout()
+        
+        # Add controls - make room for sliders and dropdown
+        plt.subplots_adjust(bottom=0.25)
+        ax_beta_slider = plt.axes([0.1, 0.12, 0.8, 0.03])
+        ax_alpha_slider = plt.axes([0.1, 0.07, 0.8, 0.03])
+        ax_method_dropdown = plt.axes([0.1, 0.01, 0.2, 0.04])
+        
+        # Beta slider
+        beta_slider = Slider(ax_beta_slider, 'Beta', 0.01, 0.91, valinit=initial_beta, valstep=0.01)
+        
+        # Alpha slider for smoothing
+        initial_alpha = 0.1
+        alpha_slider = Slider(ax_alpha_slider, 'Alpha (Smoothing)', 0.01, 1.0, valinit=initial_alpha, valstep=0.01)
+        
+        # Smoothing method dropdown
+        from matplotlib.widgets import RadioButtons
+        smoothing_methods = ['ema', 'kalman', 'savgol', 'gaussian', 'median']
+        method_radio = RadioButtons(ax_method_dropdown, smoothing_methods, active=0)
+        
+        def apply_custom_smoothing(euler_data, alpha, method='ema'):
+            """
+            Apply different smoothing methods to Euler angle data
+            
+            Methods:
+            - 'ema': Exponential Moving Average (original)
+            - 'kalman': Simple 1D Kalman filter
+            - 'savgol': Savitzky-Golay filter
+            - 'gaussian': Gaussian filter
+            - 'median': Median filter with EMA
+            """
+            smoothed_data = np.zeros_like(euler_data)
+            
+            if method == 'ema':
+                # Original EMA method
+                smoothed_data[0] = euler_data[0]
+                for t in range(1, len(euler_data)):
+                    smoothed_data[t] = alpha * euler_data[t] + (1 - alpha) * smoothed_data[t-1]
+                    
+            elif method == 'kalman':
+                # Simple 1D Kalman filter
+                # Process noise (how much we trust the model)
+                Q = (1 - alpha) * 0.1  # Lower alpha = trust model more
+                # Measurement noise (how much we trust measurements) 
+                R = alpha * 0.1        # Higher alpha = trust measurements more
+                
+                # Initialize
+                x_est = euler_data[0]  # Initial state estimate
+                P_est = 1.0           # Initial error covariance
+                
+                smoothed_data[0] = x_est
+                
+                for t in range(1, len(euler_data)):
+                    # Predict step
+                    x_pred = x_est  # Assume constant velocity model
+                    P_pred = P_est + Q
+                    
+                    # Update step
+                    K = P_pred / (P_pred + R)  # Kalman gain
+                    x_est = x_pred + K * (euler_data[t] - x_pred)
+                    P_est = (1 - K) * P_pred
+                    
+                    smoothed_data[t] = x_est
+                    
+            elif method == 'savgol':
+                # Savitzky-Golay filter (preserves features better)
+                from scipy.signal import savgol_filter
+                window_length = max(5, int(len(euler_data) * alpha * 0.1))
+                if window_length % 2 == 0:
+                    window_length += 1  # Must be odd
+                window_length = min(window_length, len(euler_data))
+                if window_length >= 3:
+                    smoothed_data = savgol_filter(euler_data, window_length, polyorder=2)
+                else:
+                    smoothed_data = euler_data.copy()
+                    
+            elif method == 'gaussian':
+                # Gaussian filter
+                from scipy.ndimage import gaussian_filter1d
+                sigma = (1 - alpha) * 3  # Higher alpha = less smoothing
+                smoothed_data = gaussian_filter1d(euler_data, sigma=sigma)
+                
+            elif method == 'median':
+                # Median filter followed by EMA (good for removing spikes)
+                from scipy.signal import medfilt
+                kernel_size = max(3, int((1 - alpha) * 9))
+                if kernel_size % 2 == 0:
+                    kernel_size += 1
+                median_filtered = medfilt(euler_data, kernel_size=kernel_size)
+                
+                # Apply EMA to median filtered data
+                smoothed_data[0] = median_filtered[0]
+                for t in range(1, len(median_filtered)):
+                    smoothed_data[t] = alpha * median_filtered[t] + (1 - alpha) * smoothed_data[t-1]
+            
+            return smoothed_data
+        
+        def update_plot(val=None):
+            beta = beta_slider.val
+            alpha = alpha_slider.val
+            method = method_radio.value_selected
+            beta_idx = np.argmin(np.abs(beta_values - beta))
+            selected_beta = beta_values[beta_idx]
+            
+            # Get unsmoothed data and apply custom smoothing
+            unsmoothed_data = beta_results[selected_beta]['calib_euler_angles_unsmoothed']
+            
+            # Apply smoothing with current alpha value and method
+            smoothed_data = np.zeros_like(unsmoothed_data)
+            try:
+                for i in range(3):
+                    smoothed_data[:, i] = apply_custom_smoothing(unsmoothed_data[:, i], alpha, method)
+            except Exception as e:
+                print(f"Smoothing error with method {method}: {e}")
+                # Fallback to EMA if other method fails
+                for i in range(3):
+                    smoothed_data[:, i] = apply_custom_smoothing(unsmoothed_data[:, i], alpha, 'ema')
+                method = 'ema (fallback)'
+            
+            # Update quaternion plots
+            for i in range(3):
+                plot_lines[i].set_ydata(smoothed_data[:, i])
+                axes[i].set_title(f'Quaternion {euler_labels[i]} vs {accel_labels[i]}\n(Beta={selected_beta:.2f}, Alpha={alpha:.2f}, Method={method})')
+                
+                # Update y-limits to fit data including accelerometer data
+                combined_data = np.concatenate([smoothed_data[:, i], accel_eulers[:, i]])
+                y_min, y_max = np.min(combined_data), np.max(combined_data)
+                y_range = y_max - y_min
+                if y_range > 0:
+                    axes[i].set_ylim(y_min - 0.1*y_range, y_max + 0.1*y_range)
+            
+            fig.canvas.draw()
+        
+        beta_slider.on_changed(update_plot)
+        alpha_slider.on_changed(update_plot)
+        method_radio.on_clicked(update_plot)
+        
+        plt.suptitle(f'Interactive Beta Tuning Analysis', 
+                     fontsize=14, fontweight='bold', y=0.98)
+        
+        plt.show()
+        
+        return output_filename, beta_results
+
+    def calibration_beta_tuning_analysis(self, flatSamples, flatTimes,
+                                         rightSamples, rightTimes, leftSamples, leftTimes,
+                                         upsideDownSamples, upsideDownTimes):
+        """
+        Interactive beta tuning analysis tool for calibration data.
+        Cycles through beta values from 0.01 to 0.91 in steps of 0.01,
+        processes calibration sensor data with each beta value,
+        and provides interactive plotting to compare stability across positions.
+        
+        Args:
+            flatSamples, flatTimes: Flat position calibration data
+            rightSamples, rightTimes: Right tilt calibration data  
+            leftSamples, leftTimes: Left tilt calibration data
+            upsideDownSamples, upsideDownTimes: Upside down calibration data
+        """
+        import matplotlib.pyplot as plt
+        from matplotlib.widgets import Slider, RadioButtons, Button
+        from scipy.spatial.transform import Rotation as R
+        import numpy as np
+        import csv
+        
+        print("Starting calibration beta tuning analysis...")
+        
+        # Define beta values to test
+        beta_values = np.arange(0.01, 0.91, 0.01)
+        
+        # Dictionary to store results for each beta
+        beta_results = {}
+        
+        print("Processing calibration data with different beta values...")
+        
+        for i, beta in enumerate(beta_values):
+            print(f"\rProcessing beta {beta:.2f} ({i+1}/{len(beta_values)})", end='', flush=True)
+            self.madgBeta = beta
+            
+            # Process each position separately with filter resets between them
+            
+            # === FLAT POSITION ===
+            self._reset_filters()
+            self._processSamples(flatSamples, flatTimes)
+            flat_quaternions = np.array(self.betaTestQuaternions)
+
+            # === RIGHT POSITION ===
+            self._reset_filters()
+            self._processSamples(rightSamples, rightTimes)
+            right_quaternions = np.array(self.betaTestQuaternions)
+
+            # === LEFT POSITION ===
+            self._reset_filters()
+            self._processSamples(leftSamples, leftTimes)
+            left_quaternions = np.array(self.betaTestQuaternions)
+
+            # === UPSIDE DOWN POSITION ===
+            self._reset_filters()
+            self._processSamples(upsideDownSamples, upsideDownTimes)
+            upside_quaternions = np.array(self.betaTestQuaternions)
+            
+            # Combine all quaternions with position tracking
+            quaternions = np.vstack([flat_quaternions, right_quaternions, left_quaternions, upside_quaternions])
+            
+            # Create position labels and times arrays
+            position_labels = (['flat'] * len(flat_quaternions) + 
+                             ['right'] * len(right_quaternions) + 
+                             ['left'] * len(left_quaternions) + 
+                             ['upside_down'] * len(upside_quaternions))
+            
+            all_times = np.concatenate([flatTimes, rightTimes, leftTimes, upsideDownTimes])
+            
+            # Convert to Euler angles
+            rotations = R.from_quat(quaternions)
+            euler_angles = rotations.as_euler('YZX', degrees=True)
+            
+            # Store both smoothed and unsmoothed versions
+            euler_angles_unsmoothed = euler_angles.copy()
+            self._smooth_euler_angles(euler_angles)
+
+            # Store results
+            beta_results[beta] = {
+                'quaternions': quaternions,
+                'euler_angles': euler_angles,
+                'euler_angles_unsmoothed': euler_angles_unsmoothed,
+                'position_labels': position_labels,
+                'times': all_times
+            }
+        
+        print(f"\nCompleted processing {len(beta_values)} beta values")
+        
+        # Save calibration beta results to CSV
+        output_filename = 'calibration_beta_analysis.csv'
+        
+        print(f"Saving calibration beta analysis results to {output_filename}")
+        
+        with open(output_filename, 'w', newline='') as csvfile:
+            writer = csv.writer(csvfile)
+            
+            # Create header
+            header = ['Position', 'Time', 'Sample_Index']
+            
+            # Add Euler angle columns for each beta value
+            for beta in beta_values:
+                beta_str = f"{beta:.2f}"
+                header.extend([f'Beta{beta_str}_Yaw', f'Beta{beta_str}_Pitch', f'Beta{beta_str}_Roll'])
+            
+            writer.writerow(header)
+            
+            # Write data rows using the final beta's data structure
+            final_times = beta_results[beta_values[-1]]['times']
+            final_labels = beta_results[beta_values[-1]]['position_labels']
+            
+            for i in range(len(final_times)):
+                row = [final_labels[i], final_times[i], i]
+                
+                # Add Euler angles for each beta
+                for beta in beta_values:
+                    euler_data = beta_results[beta]['euler_angles'][i]
+                    row.extend(euler_data.tolist())
+                
+                writer.writerow(row)
+        
+        print(f"Calibration beta analysis data saved to {output_filename}")
+        
+        # Create interactive plot
+        print("Creating interactive calibration analysis plot...")
+        
+        fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+        axes = axes.flatten()
+        
+        # Initial beta value
+        initial_beta = 0.35
+        initial_idx = np.argmin(np.abs(beta_values - initial_beta))
+        
+        # Plot setup
+        euler_labels = ['Yaw (Z)', 'Pitch (Y)', 'Roll (X)']
+        colors = ['red', 'green', 'blue']
+        position_colors = {'flat': 'blue', 'right': 'red', 'left': 'green', 'upside_down': 'orange'}
+        
+        # Create plot lines for each position and angle
+        plot_data = {}
+        
+        # Calculate position indices for splitting data (using the last beta's position_labels)
+        final_position_labels = beta_results[beta_values[-1]]['position_labels']
+        flat_indices = [i for i, label in enumerate(final_position_labels) if label == 'flat']
+        right_indices = [i for i, label in enumerate(final_position_labels) if label == 'right']
+        left_indices = [i for i, label in enumerate(final_position_labels) if label == 'left']
+        upside_indices = [i for i, label in enumerate(final_position_labels) if label == 'upside_down']
+        
+        position_indices = {
+            'flat': flat_indices,
+            'right': right_indices, 
+            'left': left_indices,
+            'upside_down': upside_indices
+        }
+        
+        # Plot 1: Euler angles over time for all positions
+        for pos_name, indices in position_indices.items():
+            if len(indices) > 0:
+                pos_times = beta_results[beta_values[initial_idx]]['times'][indices]
+                pos_eulers = beta_results[beta_values[initial_idx]]['euler_angles'][indices]
+                
+                for i in range(3):
+                    axes[i].plot(pos_times, pos_eulers[:, i], 
+                               color=position_colors[pos_name], linewidth=2, 
+                               label=f'{pos_name.title()} {euler_labels[i]}', alpha=0.8)
+                    axes[i].set_title(f'Calibration Positions - {euler_labels[i]} (Beta={initial_beta:.2f})')
+                    axes[i].set_xlabel('Time (s)')
+                    axes[i].set_ylabel('Angle (degrees)')
+                    axes[i].grid(True, alpha=0.3)
+                    axes[i].legend()
+        
+        # Plot 4: Standard deviation across positions for current beta
+        position_names = list(position_indices.keys())
+        std_data = []
+        
+        for pos_name, indices in position_indices.items():
+            if len(indices) > 0:
+                pos_eulers = beta_results[beta_values[initial_idx]]['euler_angles'][indices]
+                pos_std = np.std(pos_eulers, axis=0)  # Std for each Euler angle
+                std_data.append(pos_std)
+        
+        std_data = np.array(std_data)
+        
+        x_pos = np.arange(len(position_names))
+        width = 0.25
+        
+        for i in range(3):
+            axes[3].bar(x_pos + i*width, std_data[:, i], width, 
+                       label=f'{euler_labels[i]} Std Dev', color=colors[i], alpha=0.7)
+        
+        axes[3].set_title(f'Position Stability Comparison (Beta={initial_beta:.2f})')
+        axes[3].set_xlabel('Calibration Position')
+        axes[3].set_ylabel('Standard Deviation (degrees)')
+        axes[3].set_xticks(x_pos + width)
+        axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+        axes[3].legend()
+        axes[3].grid(True, alpha=0.3)
+        
+        plt.tight_layout()
+        
+        # Add controls - make more room for button
+        plt.subplots_adjust(bottom=0.3)
+        ax_beta_slider = plt.axes([0.1, 0.17, 0.8, 0.03])
+        ax_alpha_slider = plt.axes([0.1, 0.12, 0.8, 0.03])
+        ax_method_dropdown = plt.axes([0.1, 0.06, 0.2, 0.04])
+        ax_apply_button = plt.axes([0.4, 0.01, 0.2, 0.04])
+        
+        # Beta slider
+        beta_slider = Slider(ax_beta_slider, 'Beta', 0.01, 0.91, valinit=initial_beta, valstep=0.01)
+        
+        # Alpha slider for smoothing
+        initial_alpha = 0.1
+        alpha_slider = Slider(ax_alpha_slider, 'Alpha (Smoothing)', 0.01, 1.0, valinit=initial_alpha, valstep=0.01)
+        
+        # Smoothing method dropdown
+        smoothing_methods = ['ema', 'kalman', 'savgol', 'gaussian', 'median']
+        method_radio = RadioButtons(ax_method_dropdown, smoothing_methods, active=0)
+        
+        # Apply settings button
+        apply_button = Button(ax_apply_button, 'Apply Settings')
+        
+        def apply_settings(event):
+            """Apply current slider values and method selection to class variables"""
+            self.madgBeta = beta_slider.val
+            self.smoothAlpha = alpha_slider.val  
+            self.smoothingFunction = method_radio.value_selected
+            
+            print(f"\n=== SETTINGS APPLIED ===")
+            print(f"Beta: {self.madgBeta:.3f}")
+            print(f"Alpha: {self.smoothAlpha:.3f}")
+            print(f"Smoothing Method: {self.smoothingFunction}")
+            print("Settings have been saved to Hand class variables")
+            
+            # Update button color to indicate settings were applied
+            ax_apply_button.set_facecolor('lightgreen')
+            fig.canvas.draw()
+            
+            # Reset button color after 2 seconds
+            import threading
+            def reset_button_color():
+                import time
+                time.sleep(2)
+                ax_apply_button.set_facecolor('lightgray')
+                fig.canvas.draw()
+            threading.Thread(target=reset_button_color, daemon=True).start()
+        
+        apply_button.on_clicked(apply_settings)
+        
+        def apply_custom_smoothing(euler_data, alpha, method='ema'):
+            """Apply different smoothing methods to Euler angle data"""
+            smoothed_data = np.zeros_like(euler_data)
+            
+            if method == 'ema':
+                smoothed_data[0] = euler_data[0]
+                for t in range(1, len(euler_data)):
+                    smoothed_data[t] = alpha * euler_data[t] + (1 - alpha) * smoothed_data[t-1]
+                    
+            elif method == 'kalman':
+                Q = (1 - alpha) * 0.1
+                R = alpha * 0.1
+                x_est = euler_data[0]
+                P_est = 1.0
+                smoothed_data[0] = x_est
+                
+                for t in range(1, len(euler_data)):
+                    x_pred = x_est
+                    P_pred = P_est + Q
+                    K = P_pred / (P_pred + R)
+                    x_est = x_pred + K * (euler_data[t] - x_pred)
+                    P_est = (1 - K) * P_pred
+                    smoothed_data[t] = x_est
+                    
+            elif method == 'savgol':
+                from scipy.signal import savgol_filter
+                window_length = max(5, int(len(euler_data) * alpha * 0.1))
+                if window_length % 2 == 0:
+                    window_length += 1
+                window_length = min(window_length, len(euler_data))
+                if window_length >= 3:
+                    smoothed_data = savgol_filter(euler_data, window_length, polyorder=2)
+                else:
+                    smoothed_data = euler_data.copy()
+                    
+            elif method == 'gaussian':
+                from scipy.ndimage import gaussian_filter1d
+                sigma = (1 - alpha) * 3
+                smoothed_data = gaussian_filter1d(euler_data, sigma=sigma)
+                
+            elif method == 'median':
+                from scipy.signal import medfilt
+                kernel_size = max(3, int((1 - alpha) * 9))
+                if kernel_size % 2 == 0:
+                    kernel_size += 1
+                median_filtered = medfilt(euler_data, kernel_size=kernel_size)
+                
+                smoothed_data[0] = median_filtered[0]
+                for t in range(1, len(median_filtered)):
+                    smoothed_data[t] = alpha * median_filtered[t] + (1 - alpha) * smoothed_data[t-1]
+            
+            return smoothed_data
+        
+        def update_plot(val=None):
+            beta = beta_slider.val
+            alpha = alpha_slider.val
+            method = method_radio.value_selected
+            beta_idx = np.argmin(np.abs(beta_values - beta))
+            selected_beta = beta_values[beta_idx]
+            
+            # Clear all plots
+            for ax in axes:
+                ax.clear()
+            
+            # Get unsmoothed data and apply custom smoothing
+            unsmoothed_data = beta_results[selected_beta]['euler_angles_unsmoothed']
+            
+            # Apply smoothing
+            smoothed_data = np.zeros_like(unsmoothed_data)
+            try:
+                for i in range(3):
+                    smoothed_data[:, i] = apply_custom_smoothing(unsmoothed_data[:, i], alpha, method)
+            except Exception as e:
+                print(f"Smoothing error with method {method}: {e}")
+                for i in range(3):
+                    smoothed_data[:, i] = apply_custom_smoothing(unsmoothed_data[:, i], alpha, 'ema')
+                method = 'ema (fallback)'
+            
+            # Replot Euler angles for each position
+            for pos_name, indices in position_indices.items():
+                if len(indices) > 0:
+                    pos_times = beta_results[selected_beta]['times'][indices]
+                    pos_eulers = smoothed_data[indices]
+                    
+                    for i in range(3):
+                        axes[i].plot(pos_times, pos_eulers[:, i], 
+                                   color=position_colors[pos_name], linewidth=2, 
+                                   label=f'{pos_name.title()}', alpha=0.8)
+                        axes[i].set_title(f'{euler_labels[i]} (Beta={selected_beta:.2f}, Alpha={alpha:.2f}, {method})')
+                        axes[i].set_xlabel('Time (s)')
+                        axes[i].set_ylabel('Angle (degrees)')
+                        axes[i].grid(True, alpha=0.3)
+                        axes[i].legend()
+            
+            # Update stability comparison
+            std_data = []
+            for pos_name, indices in position_indices.items():
+                if len(indices) > 0:
+                    pos_eulers = smoothed_data[indices]
+                    pos_std = np.std(pos_eulers, axis=0)
+                    std_data.append(pos_std)
+            
+            std_data = np.array(std_data)
+            x_pos = np.arange(len(position_names))
+            width = 0.25
+            
+            for i in range(3):
+                axes[3].bar(x_pos + i*width, std_data[:, i], width, 
+                           label=f'{euler_labels[i]}', color=colors[i], alpha=0.7)
+            
+            axes[3].set_title(f'Stability Comparison (Beta={selected_beta:.2f}, {method})')
+            axes[3].set_xlabel('Calibration Position')
+            axes[3].set_ylabel('Standard Deviation (degrees)')
+            axes[3].set_xticks(x_pos + width)
+            axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+            axes[3].legend()
+            axes[3].grid(True, alpha=0.3)
+            
+            fig.canvas.draw()
+        
+        beta_slider.on_changed(update_plot)
+        alpha_slider.on_changed(update_plot)
+        method_radio.on_clicked(update_plot)
+        
+        plt.suptitle('Interactive Calibration Beta Tuning Analysis', 
+                     fontsize=16, fontweight='bold', y=0.98)
+        
+        plt.show()
+        
+        return output_filename, beta_results
+
+# endregion

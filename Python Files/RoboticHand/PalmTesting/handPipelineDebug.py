@@ -1,0 +1,141 @@
+# hand_pipeline.py
+import numpy as np
+import time
+import csv
+from handDebug import Hand
+from bluetoothUtilsDebug import get_full_hand_frame_async, send_command
+import asyncio
+
+# Calibration storage
+flatSamples = []
+flatTimes = []
+rightSamples = []
+rightTimes = []
+leftSamples = []
+leftTimes = []
+upsideDownSamples = []
+upsideDownTimes = []
+
+CSV_FILENAME = "palm_calibration.csv"
+
+async def calibrate_position(prompt, command, num_samples=500):
+    print(prompt)
+    await asyncio.to_thread(input, "Press Enter to start...")
+
+    await send_command(command)
+
+    samples = []
+    timestamps = []
+    for _ in range(num_samples):
+        frame = await get_full_hand_frame_async()
+        samples.append(frame)
+        timestamps.append(time.perf_counter())
+
+    await send_command(command)
+    return np.array(samples), np.array(timestamps)
+
+async def run_calibration(hand):
+    """Run full splay, roll, flex, and fist calibration, and save to CSV."""
+    global flatSamples, flatTimes
+    global rightSamples, rightTimes
+    global leftSamples, leftTimes
+    global upsideDownSamples, upsideDownTimes
+
+    flatSamples, flatTimes = await calibrate_position(
+        "Calibrating flat position. Place palm flat and hold still.", command="CALIB1"
+    )
+    print("Flat position recorded.")
+
+    rightSamples, rightTimes = await calibrate_position(
+        "Calibrating right tilt position. Tilt hand to the right and hold still.", command="CALIB2"
+    )
+    print("Right tilt position recorded.")
+
+    leftSamples, leftTimes = await calibrate_position(
+        "Calibrating left tilt position. Tilt hand to the left and hold still.", command="CALIB2"
+    )
+    print("Left tilt position recorded.")
+
+    upsideDownSamples, upsideDownTimes = await calibrate_position(
+        "Calibrating upside down position. Turn hand upside down and hold still.", command="CALIB2"
+    )
+    print("Upside down position recorded.")
+
+    # Save all samples to CSV
+    save_calibration_to_csv(
+        CSV_FILENAME,
+        flatSamples, flatTimes,
+        rightSamples, rightTimes,
+        leftSamples, leftTimes,
+        upsideDownSamples, upsideDownTimes
+    )
+
+    hand.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+
+    print("Calibration complete.")
+    return hand
+
+
+# def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t, flex, flex_t, move, move_t):
+def save_calibration_to_csv(filename, flat, flat_t, right, right_t, left, left_t, upside_down, upside_down_t):
+    """Save all calibration samples to a CSV file."""
+    with open(filename, mode='w', newline='') as f:
+        writer = csv.writer(f)
+        # Header
+        writer.writerow(["Type", "Timestamp", *[f"Val{i}" for i in range(len(flat[0]))]])
+        # Helper to write
+        def write_samples(name, samples, times):
+            for sample, t in zip(samples, times):
+                writer.writerow([name, t, *sample])
+        write_samples("flat", flat, flat_t)
+        write_samples("right", right, right_t)
+        write_samples("left", left, left_t)
+        write_samples("upside_down", upside_down, upside_down_t)
+
+    print(f"Calibration data saved to {filename}. Completing calibration.")
+
+
+def load_calibration_from_csv(hand, snip, filename = "palm_calibration.csv"):
+    """Load calibration samples directly from a CSV and update global variables."""
+    print(f"Loading calibration data from {filename}...")
+    
+    global flatSamples, flatTimes
+    global rightSamples, rightTimes
+    global leftSamples, leftTimes
+    global upsideDownSamples, upsideDownTimes
+
+    flatSamples, flatTimes = [], []
+    rightSamples, rightTimes = [], []
+    leftSamples, leftTimes = [], []
+    upsideDownSamples, upsideDownTimes = [], []
+
+    with open(filename, mode='r') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            name = row["Type"]
+            t = float(row["Timestamp"])
+            sample = np.array([float(row[f"Val{i}"]) for i in range(len(row) - 2)])
+            if name == "flat":
+                flatSamples.append(sample)
+                flatTimes.append(t)
+            elif name == "right":
+                rightSamples.append(sample)
+                rightTimes.append(t)
+            elif name == "left":
+                leftSamples.append(sample)
+                leftTimes.append(t)
+            elif name == "upside_down":
+                upsideDownSamples.append(sample)
+                upsideDownTimes.append(t)
+
+    # Convert to numpy arrays
+    flatSamples, flatTimes = np.array(flatSamples), np.array(flatTimes)
+    rightSamples, rightTimes = np.array(rightSamples), np.array(rightTimes)
+    leftSamples, leftTimes = np.array(leftSamples), np.array(leftTimes)
+    upsideDownSamples, upsideDownTimes = np.array(upsideDownSamples), np.array(upsideDownTimes)
+
+    # hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
+    # hand.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+    hand.calibration_beta_tuning_analysis(flatSamples[:snip], flatTimes[:snip], rightSamples[:snip], rightTimes[:snip], leftSamples[:snip], leftTimes[:snip], upsideDownSamples[:snip], upsideDownTimes[:snip])
+
+    return hand

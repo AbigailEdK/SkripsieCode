@@ -98,6 +98,12 @@ class Hand:
         # > Current incoming palm quaternion
         self.palmQuat_WorldFrame = np.array([0, 0, 0, 1], dtype=np.float64)
 
+        # > Previous quaternions for continuity checks (avoid sign-flip jumps)
+        self._prev_palm_quat = None
+        self._prev_finger_quats = [None] * 5
+        # > Previous output rot angle for rate-limiting / smoothing
+        self._prev_rot_angle = None
+
         # > Updated current palm quaternion into calibrated frame
         self.palmQuat_CalibratedFrame = np.array([0, 0, 0, 1], dtype=np.float64)
         self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame)
@@ -166,6 +172,7 @@ class Hand:
         # > Run filters with optimal beta value to get final calibration data
         # self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
         
+        self.madgBeta = 0.35
         self._runCalibrations(splaySamples, splayTimes)
 
         # === PRINT CALIBRATION DATA ===
@@ -235,8 +242,6 @@ class Hand:
         # self.plot_beta_combined(beta_range, np.abs(roll_deltas), np.abs(flex_deltas), np.abs(fist_deltas), optimal_beta=None, title="Beta Optimization")
 
         self.calibrated = True
-
-        
 
     # def _runCalibrations(self, splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes):
     def _runCalibrations(self, splaySamples, splayTimes):
@@ -766,24 +771,39 @@ class Hand:
     def _madgwick_to_scipy(self):
         """Convert quaternions from Madgwick [w,x,y,z] to SciPy [x,y,z,w] format."""
         # Normalize and reorder palm quaternion
-        self.palmQuat_WorldFrame = np.array([
+        new_palm = np.array([
             self.palmQuat_WorldFrame[1],  # x
             self.palmQuat_WorldFrame[2],  # y
             self.palmQuat_WorldFrame[3],  # z
             self.palmQuat_WorldFrame[0],  # w
-        ])
+        ], dtype=np.float64)
 
-        self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
+        # normalize
+        new_palm = new_palm / (np.linalg.norm(new_palm) + 1e-12)
 
-        # Normalize and reorder finger quaternions
+        # enforce quaternion sign continuity to avoid instant 180° flips in Euler angles
+        if getattr(self, '_prev_palm_quat', None) is not None:
+            if np.dot(self._prev_palm_quat, new_palm) < 0:
+                new_palm = -new_palm
+
+        self.palmQuat_WorldFrame = new_palm
+        self._prev_palm_quat = self.palmQuat_WorldFrame.copy()
+
+        # Normalize and reorder finger quaternions with continuity
         for i in range(5):
-            self.fingerQuats_WorldFrame[i] /= np.linalg.norm(self.fingerQuats_WorldFrame[i])
-            self.fingerQuats_WorldFrame[i] = np.array([
-                self.fingerQuats_WorldFrame[i][1],  # x
-                self.fingerQuats_WorldFrame[i][2],  # y
-                self.fingerQuats_WorldFrame[i][3],  # z
-                self.fingerQuats_WorldFrame[i][0],  # w
-            ])
+            fq = np.array(self.fingerQuats_WorldFrame[i], dtype=np.float64)
+            fq = fq / (np.linalg.norm(fq) + 1e-12)
+            fq_scipy = np.array([fq[1], fq[2], fq[3], fq[0]], dtype=np.float64)
+
+            prev_fq = None
+            if len(self._prev_finger_quats) > i:
+                prev_fq = self._prev_finger_quats[i]
+
+            if prev_fq is not None and np.dot(prev_fq, fq_scipy) < 0:
+                fq_scipy = -fq_scipy
+
+            self.fingerQuats_WorldFrame[i] = fq_scipy
+            self._prev_finger_quats[i] = fq_scipy.copy()
 
     # * Test filter to be used in beta tuning routines.
     def _update_TestFilter(self, palmRaw, runtype):
@@ -1190,8 +1210,36 @@ class Hand:
         scale_factor = 1 # Adjust sensitivity if needed
 
         # > Convert to radians and apply sign for flexion
-        rot_angle = np.clip(-(palm_rot)*scale_factor, -3.14159, 1.5708)
-        flex_angle = np.clip(-(palm_flex)*scale_factor, -1.570796, 1.570796)
+        rot_angle = np.clip(-(palm_rot) * scale_factor, -3.14159, 1.5708)
+        flex_angle = np.clip(-(palm_flex) * scale_factor, -1.570796, 1.570796)
+
+        # --- Apply lightweight temporal smoothing and rate-limiting to avoid large instantaneous jumps ---
+        # Use previous output (self._prev_rot_angle) to preserve continuity and limit per-frame change.
+        prev = getattr(self, '_prev_rot_angle', None)
+        # max allowed angular velocity (deg/s) before clamping (tunable)
+        max_deg_per_sec = 180.0
+        # per-frame maximum change (radians)
+        max_delta = np.deg2rad(max_deg_per_sec) / max(1.0, float(self.sample_rate))
+
+        if prev is None:
+            smoothed = rot_angle
+        else:
+            # clamp instantaneous delta
+            delta = rot_angle - prev
+            if delta > max_delta:
+                rot_angle = prev + max_delta
+            elif delta < -max_delta:
+                rot_angle = prev - max_delta
+
+            # exponential smoothing (keep reasonably responsive)
+            alpha_s = 0.7
+            smoothed = alpha_s * rot_angle + (1.0 - alpha_s) * prev
+
+        # store for next frame
+        self._prev_rot_angle = smoothed
+
+        # use smoothed angle for output
+        rot_angle = smoothed
 
         if self.debug:
             print("Rotation angle (degrees):", np.degrees(palm_rot), "->", np.degrees(rot_angle))
