@@ -70,16 +70,14 @@ class Hand:
         self.wrist_scale = 0.015
         self.finger_scale = 0.01
         self.madgBeta = 0.15  # Madgwick filter gain
-        self.madgZeta = 0.08  # Madgwick filter zeta
         self.betaTest = 0.15  # For beta tuning
-        self.zetaTest = 0.08  # For zeta tuning
 
         # === FILTERS ===
-        self.madgwickPalm = Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta)
-        self.madgwickFingers = [Madgwick(beta=self.madgBeta, frequency=sample_rate, zeta=self.madgZeta) for _ in range(5)]
-        
+        self.madgwickPalm = Madgwick(beta=self.madgBeta, frequency=sample_rate)
+        self.madgwickFingers = [Madgwick(beta=self.madgBeta, frequency=sample_rate) for _ in range(5)]
+
         # > Test filters for beta tuning
-        self.madgwickTest = Madgwick(beta=self.betaTest, frequency=sample_rate, zeta=self.zetaTest)
+        self.madgwickTest = Madgwick(beta=self.betaTest, frequency=sample_rate)
 
         # === STATE VARIABLES ===
         self.euler = [np.zeros(3)] * 6
@@ -159,24 +157,25 @@ class Hand:
 
         # === OPTIMIZE BETA ===
         # > Find optimal beta for convergence, stability, lag, and drift
-        numsamples = 500
-        self.madgBeta = self._tune_beta_advanced(splaySamples[:numsamples], splayTimes[:numsamples], moveSamples[:numsamples], moveTimes[:numsamples])
-        self.plotAngularDifsPerSample(beta_indices = [0, 10, 20, 30, 40, 50, 60, 70, 80])  # Plot angular differences for selected beta values
-        self.plotAngularDifsPerBeta()  # Plot final angular differences vs beta
-        self._plotBetaTuning(self.BetaTuningResults)
+        # numsamples = 500
+        # self.madgBeta = self._tune_beta_advanced(splaySamples[:numsamples], splayTimes[:numsamples], moveSamples[:numsamples], moveTimes[:numsamples])
+        # self.plotAngularDifsPerSample(beta_indices = [0, 10, 20, 30, 40, 50, 60, 70, 80])  # Plot angular differences for selected beta values
+        # self.plotAngularDifsPerBeta()  # Plot final angular differences vs beta
+        # self._plotBetaTuning(self.BetaTuningResults)
 
         # > Run filters with optimal beta value to get final calibration data
         # self._runCalibrations(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes)
+        
         self._runCalibrations(splaySamples, splayTimes)
 
         # === PRINT CALIBRATION DATA ===
-        if self.debug:
-            print("================= Calibration Data =================")
-            print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
+        # if self.debug:
+            # print("================= Calibration Data =================")
+            # print("Palm Accel Splay:", np.round(self.palmAcc_Splay, 3))
             # print("Palm Accel Fist:", np.round(self.palmAcc_Fist, 3))
             # print("Palm Accel Roll:", np.round(self.palmAcc_Roll, 3))
             # print("Palm Accel Flex:", np.round(self.palmAcc_Flex, 3))
-            print("----------------------------------------------------")
+            # print("----------------------------------------------------")
 
             # for i, fname in enumerate(self.FINGER_NAMES):
             #     print(f"Finger {fname} ({self.FINGER_TO_NAME[fname]}) Accel Splay:", np.round(self.fingerAcc_Splay[i], 3))
@@ -449,29 +448,6 @@ class Hand:
         best = min(self.BetaTuningResults, key=lambda x: x['score'])
         print(f"Optimal Beta: {best['beta']} with score: {best['score']}")
         return best['beta']
-    
-    def _tune_zeta(self, stationary_data, stationary_timestamps):
-        zeta_range = np.arange(0.0, 0.501, 0.001)
-        self.betaTest = self.madgBeta
-
-        self.drifts = {}
-
-        for zeta in zeta_range:
-            self.zetaTest = zeta
-            self._reset_TestFilter()
-            self.anglesY = []
-            self._processSamples(stationary_data, stationary_timestamps, "ZetaTune")
-
-            self.anglesY = np.array(self.anglesY)
-            drift = np.max(self.anglesY) - np.min(self.anglesY)
-            self.drifts[zeta] = drift 
-
-        best_zeta = min(self.drifts, key=self.drifts.get)
-
-        if self.debug:
-            print(f"Optimal Zeta: {best_zeta} with drift: {self.drifts[best_zeta]} degrees")
-        
-        return best_zeta
     
     def plotFinalAngularDiffs(self):
         plt.figure(figsize=(10, 6))
@@ -1488,11 +1464,11 @@ class Hand:
         #     self.madgZeta = 0.003
         
         # Reset palm filter
-        self.madgwickPalm = Madgwick(beta = self.madgBeta, frequency=self.sample_rate, zeta=self.madgZeta)
+        self.madgwickPalm = Madgwick(beta = self.madgBeta, frequency=self.sample_rate)
         self.palmQuat_WorldFrame = np.array([0.0, 0.0, 0.0, 1.0])  # [x,y,z,w] identity
         
         # Reset finger filters
-        self.madgwickFingers = [Madgwick(beta = self.madgBeta, frequency=self.sample_rate, zeta=self.madgZeta) for _ in range(5)]
+        self.madgwickFingers = [Madgwick(beta = self.madgBeta, frequency=self.sample_rate) for _ in range(5)]
         self.fingerQuats_WorldFrame = [np.array([0.0, 0.0, 0.0, 1.0]) for _ in range(5)]
         
         # if self.debug:
