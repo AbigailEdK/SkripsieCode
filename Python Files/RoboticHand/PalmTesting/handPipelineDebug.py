@@ -18,7 +18,7 @@ upsideDownTimes = []
 
 CSV_FILENAME = "palm_calibration.csv"
 
-async def calibrate_position(prompt, command, num_samples=500):
+async def calibrate_position(prompt, command, num_samples):
     print(prompt)
     await asyncio.to_thread(input, "Press Enter to start...")
 
@@ -26,15 +26,22 @@ async def calibrate_position(prompt, command, num_samples=500):
 
     samples = []
     timestamps = []
-    for _ in range(num_samples):
+    print(f"Collecting {num_samples} samples...")
+    
+    for i in range(num_samples):
         frame = await get_full_hand_frame_async()
         samples.append(frame)
         timestamps.append(time.perf_counter())
+        
+        # Print progress update (overwrite same line)
+        print(f"\rProcessing Sample {i+1}/{num_samples}", end='', flush=True)
 
+    # New line after progress is complete
+    print()  
     await send_command(command)
     return np.array(samples), np.array(timestamps)
 
-async def run_calibration(hand):
+async def run_calibration(hand, num_samples = 500):
     """Run full splay, roll, flex, and fist calibration, and save to CSV."""
     global flatSamples, flatTimes
     global rightSamples, rightTimes
@@ -42,22 +49,22 @@ async def run_calibration(hand):
     global upsideDownSamples, upsideDownTimes
 
     flatSamples, flatTimes = await calibrate_position(
-        "Calibrating flat position. Place palm flat and hold still.", command="CALIB1"
+        "Calibrating flat position. Place palm flat and hold still.", command="CALIB1", num_samples=num_samples
     )
     print("Flat position recorded.")
 
     rightSamples, rightTimes = await calibrate_position(
-        "Calibrating right tilt position. Tilt hand to the right and hold still.", command="CALIB2"
+        "Calibrating right tilt position. Tilt hand to the right and hold still.", command="CALIB2", num_samples=num_samples
     )
     print("Right tilt position recorded.")
 
     leftSamples, leftTimes = await calibrate_position(
-        "Calibrating left tilt position. Tilt hand to the left and hold still.", command="CALIB2"
+        "Calibrating left tilt position. Tilt hand to the left and hold still.", command="CALIB2", num_samples=num_samples
     )
     print("Left tilt position recorded.")
 
     upsideDownSamples, upsideDownTimes = await calibrate_position(
-        "Calibrating upside down position. Turn hand upside down and hold still.", command="CALIB2"
+        "Calibrating upside down position. Turn hand upside down and hold still.", command="CALIB2", num_samples=num_samples
     )
     print("Upside down position recorded.")
 

@@ -135,17 +135,24 @@ class Hand:
         self.palmAcc_Left, self.fingerAcc_Left = self._extract_accel(leftSamples)
         self.palmAcc_UpsideDown, self.fingerAcc_UpsideDown = self._extract_accel(upsideDownSamples)
         
-        self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+        self.calibration_beta_tuning_analysis(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
 
-        # === PRINT CALIBRATION DATA ===
-        self.angles_right, self.angles_left, self.angles_upside_down = self._computeAngles()
-        # self._printQuats()
+        # # === PRINT CALIBRATION DATA ===
+        # self.angles_right, self.angles_left, self.angles_upside_down = self._computeAngles()
+        # # self._printQuats()
 
         # self.calibration_beta_tuning_analysis(flatSamples, flatTimes,
         #                                      rightSamples, rightTimes, leftSamples, leftTimes,
         #                                      upsideDownSamples, upsideDownTimes)
+        self.setAnchors()
         self.calibrated = True
 
+    def setAnchors(self):
+        # Set anchor points for the hand model based on calibrated positions
+        self.palmQuat_Calibrated = self.palmQuatFlat_WorldFrame.copy()
+        self.palmQuat_Calibrated_RotObj = R.from_quat(self.palmQuat_Calibrated)
+        self.palmQuat_Calibrated_RotObj_inv = self.palmQuat_Calibrated_RotObj.inv()
+    
     def _runCalibrations(self, flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes):
 
         # === FLAT HAND ===
@@ -171,6 +178,7 @@ class Hand:
     def copyQuats(self, position_name):
         if position_name == "Flat":
             self.palmQuatFlat_WorldFrame = self.palmQuat_WorldFrame.copy()
+            
             self.flatQuat_Calibrated = self.palmQuatFlat_WorldFrame.copy() 
             self.flatQuat_Calibrated_RotObj = R.from_quat(self.flatQuat_Calibrated)
             self.flatQuat_Calibrated_RotObj_inv = self.flatQuat_Calibrated_RotObj.inv()
@@ -199,15 +207,15 @@ class Hand:
         print(f"Left Tilt Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatLeft_CalibratedFrame, 4)}")
         print(f"Upside Down Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatUpsideDown_CalibratedFrame, 4)}")
 
-        print("=== CALIBRATION ANGLES BETWEEN POSITIONS ===")
-        print(f"Right Tilt Angles (deg): {np.round(self.angles_right, 2)}")
-        print(f"Left Tilt Angles (deg): {np.round(self.angles_left, 2)}")
-        print(f"Upside Down Angles (deg): {np.round(self.angles_upside_down, 2)}")
+        # print("=== CALIBRATION ANGLES BETWEEN POSITIONS ===")
+        # print(f"Right Tilt Angles (deg): {np.round(self.angles_right, 2)}")
+        # print(f"Left Tilt Angles (deg): {np.round(self.angles_left, 2)}")
+        # print(f"Upside Down Angles (deg): {np.round(self.angles_upside_down, 2)}")
 
     # * Convert a world frame quaternion to the calibrated frame.
     def _toCalibratedFrame(self, q_curr):
         rot_current = R.from_quat(q_curr)
-        rot_new = self.flatQuat_Calibrated_RotObj_inv * rot_current
+        rot_new = self.palmQuat_Calibrated_RotObj_inv * rot_current
         return rot_new.as_quat()
     
     def _computeAngles(self):
@@ -343,16 +351,7 @@ class Hand:
 
         # > Update palm
         acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
-        # self.palmQuat_WorldFrame = self.madgwickPalm.updateIMU(self.palmQuat_WorldFrame, gyr, acc)
         self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(self.palmQuat_WorldFrame, gyr, acc, mag)
-        # if np.linalg.norm(mag) < 0.1 or np.linalg.norm(mag) > 2:
-        #     self.palmQuat_WorldFrame = self.madgwickPalm.updateIMU(
-        #         self.palmQuat_WorldFrame, gyr, acc
-        #     )
-        # else:
-        #     self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(
-        #         self.palmQuat_WorldFrame, gyr, acc, mag
-        #     )
         
         # > Convert back to SciPy format [x,y,z,w]
         self._madgwick_to_scipy()
@@ -360,6 +359,7 @@ class Hand:
         self.correctAngles()
         
         self.currentSimWorldQuats.append(self.palmQuat_WorldFrame.copy())
+        
         self.betaTestQuaternions.append(self.palmQuat_WorldFrame.copy())
         
         # > Update all quaternions to be in calibrated frame
@@ -434,8 +434,6 @@ class Hand:
             
             self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame) 
             self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
-
-            self.currentSimCalibQuats.append(self.palmQuat_CalibratedFrame.copy())
         else:
             self.palmQuat_CalibratedFrame = self.palmQuat_WorldFrame.copy()
             self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame)
@@ -1402,7 +1400,7 @@ class Hand:
     
     def _init_live_smoothing(self):
         """Initialize live smoothing state variables"""
-        if not hasattr(self, '_live_smoothing_initialized'):
+        if not hasattr(self, '_live_smoothing_initialized') or not self._live_smoothing_initialized:
             # EMA state
             self._ema_prev = None
             
@@ -2071,6 +2069,208 @@ class Hand:
         
         return output_filename, beta_results
 
+    def set_beta_data_analysis(self, csv_filename):
+        """
+        Fixed-parameter data analysis tool using pre-configured beta, alpha, and smoothing settings.
+        Processes recorded sensor data using the current class settings (madgBeta, smoothAlpha, smoothingFunction)
+        and plots the results alongside accelerometer data for comparison.
+        
+        Args:
+            csv_filename: Path to CSV file containing sensor data recorded with record mode
+        """
+        import csv
+        import matplotlib.pyplot as plt
+        from scipy.spatial.transform import Rotation as R
+        
+        print(f"Starting set beta data analysis for {csv_filename}")
+        print(f"Using settings: Beta={self.madgBeta:.3f}, Alpha={self.smoothAlpha:.3f}, Method='{self.smoothingFunction}'")
+        
+        # Read sensor data from CSV
+        times = []
+        samples = []
+        palm_accels = []
+        palm_gyros = []
+        palm_mags = []
+        
+        with open(csv_filename, 'r') as csvfile:
+            reader = csv.reader(csvfile)
+            header = next(reader)  # Skip header
+            
+            for row in reader:
+                times.append(float(row[0]))
+                samples.append([float(row[1]), float(row[2]), float(row[3]), 
+                                float(row[4]), float(row[5]), float(row[6]), 
+                                float(row[7]), float(row[8]), float(row[9])])
+                palm_accels.append([float(row[1]), float(row[2]), float(row[3])])
+                palm_gyros.append([float(row[4]), float(row[5]), float(row[6])])
+                palm_mags.append([float(row[7]), float(row[8]), float(row[9])])
+
+        times = np.array(times)
+        samples = np.array(samples)
+        palm_accels = np.array(palm_accels)
+        palm_gyros = np.array(palm_gyros)
+        palm_mags = np.array(palm_mags)
+
+        print(f"Loaded {len(times)} samples over {times[-1]:.2f} seconds")
+        
+        # Calculate sample rate
+        dt_samples = np.diff(times)
+        avg_dt = np.mean(dt_samples)
+        sample_rate = 1.0 / avg_dt
+        print(f"Average sample rate: {sample_rate:.1f} Hz")
+        
+        # Use current class beta setting
+        current_beta = self.madgBeta
+        print(f"Processing data with beta={current_beta:.3f}")
+        
+        # Reset filters and process with current beta
+        self._reset_filters()
+        self.betaTestQuaternions = []
+
+        # Ensure calibration is loaded before processing
+        if hasattr(self, 'palmQuat_Calibrated_RotObj_inv') and self.calibrated:
+            print("Using existing calibration data")
+        else:
+            print("Loading calibration from CSV...")
+            self._calibrateFromCSV("hand_calibration.csv")
+        
+        # Process all samples with current beta value
+        self._processSamples(samples, times)
+        self.betaTestQuaternions = np.array(self.betaTestQuaternions)
+        
+        # Convert to Euler angles
+        rotations = R.from_quat(self.betaTestQuaternions)
+        euler_angles = rotations.as_euler('YZX', degrees=True)
+        
+        # Apply calibration if available
+        if self.calibrated:
+            calibrated_quats = []
+            for q in self.betaTestQuaternions:
+                calib_rot = self.palmQuat_Calibrated_RotObj_inv * R.from_quat(q)
+                calibrated_quats.append(calib_rot.as_quat())
+            
+            calibrated_quats = np.array(calibrated_quats)
+            calib_rotations = R.from_quat(calibrated_quats)
+            calib_euler_angles = calib_rotations.as_euler('YZX', degrees=True)
+        else:
+            print("Warning: No calibration available, using world frame angles")
+            calib_euler_angles = euler_angles.copy()
+        
+        # Apply live smoothing using current class settings
+        print(f"Applying {self.smoothingFunction} smoothing with alpha={self.smoothAlpha:.3f}")
+        
+        # Reset live smoothing state for clean processing
+        self.reset_live_smoothing()
+        
+        # Apply smoothing to each data point sequentially to simulate live processing
+        smoothed_euler_angles = np.zeros_like(calib_euler_angles)
+        
+        for i in range(len(calib_euler_angles)):
+            # Apply live smoothing to each data point
+            smoothed_point = self.apply_live_smoothing(calib_euler_angles[i])
+            smoothed_euler_angles[i] = smoothed_point
+        
+        print(f"Completed processing with live smoothing")
+        
+        # Calculate accelerometer-based orientation for comparison
+        accel_eulers = np.zeros((len(times), 3))
+        
+        for i in range(len(times)):
+            ax, ay, az = palm_accels[i]
+            
+            # Calculate roll and pitch from accelerometer
+            roll = np.arctan2(ay, az) * 180 / np.pi
+            pitch = np.arctan2(-ax, np.sqrt(ay**2 + az**2)) * 180 / np.pi
+            yaw = 0  # Cannot determine yaw from accelerometer alone
+            
+            accel_eulers[i] = [pitch, yaw, roll]  # Swapped: pitch goes to yaw plot, yaw goes to pitch plot
+        
+        # Create static plot (same layout as interactive version)
+        print("Creating analysis plot...")
+        
+        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+        
+        # Plot setup
+        euler_labels = ['Yaw (Z)', 'Pitch (Y)', 'Roll (X)']
+        colors = ['red', 'green', 'blue']
+        
+        # Define what accelerometer data corresponds to each quaternion angle
+        accel_labels = ['Accelerometer Pitch', 'Accelerometer Yaw (Zero)', 'Accelerometer Roll']
+        
+        for i in range(3):
+            # Plot quaternion data with current settings
+            axes[i].plot(times, smoothed_euler_angles[:, i], 
+                          color=colors[i], linewidth=2, alpha=0.8, label=f'Quaternion {euler_labels[i]}')
+            
+            # Plot accelerometer comparison data
+            axes[i].plot(times, accel_eulers[:, i], color=colors[i], 
+                          linestyle='--', linewidth=1, alpha=0.6, label=accel_labels[i])
+            
+            axes[i].set_title(f'{euler_labels[i]} vs {accel_labels[i]}\n(β={current_beta:.3f}, α={self.smoothAlpha:.3f}, {self.smoothingFunction})')
+            axes[i].set_xlabel('Time (s)')
+            axes[i].set_ylabel('Angle (degrees)')
+            axes[i].grid(True, alpha=0.3)
+            axes[i].legend()
+            
+            # Add statistics
+            quat_data = smoothed_euler_angles[:, i]
+            accel_data = accel_eulers[:, i]
+            
+            quat_mean = np.mean(quat_data)
+            quat_std = np.std(quat_data)
+            quat_range = np.max(quat_data) - np.min(quat_data)
+            
+            # Calculate difference between methods
+            diff = quat_data - accel_data
+            mean_diff = np.mean(diff)
+            std_diff = np.std(diff)
+            
+            stats_text = f'Quat: μ={quat_mean:.1f}°, σ={quat_std:.1f}°\nΔ: μ={mean_diff:.1f}°, σ={std_diff:.1f}°'
+            axes[i].text(0.02, 0.98, stats_text, transform=axes[i].transAxes, 
+                        verticalalignment='top', bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8),
+                        fontsize=9)
+        
+        plt.tight_layout()
+        plt.suptitle(f'Set Beta Data Analysis - {self.smoothingFunction.upper()} Smoothing\nFile: {csv_filename}', 
+                     fontsize=14, fontweight='bold', y=0.98)
+        plt.subplots_adjust(top=0.90)
+        
+        # Save plot
+        plot_filename = csv_filename.replace('.csv', f'_set_beta_analysis_{self.smoothingFunction}.png')
+        plt.savefig(plot_filename, dpi=300, bbox_inches='tight')
+        print(f"Analysis plot saved as: {plot_filename}")
+        
+        plt.show()
+        
+        # Print summary
+        print(f"\n=== SET BETA ANALYSIS SUMMARY ===")
+        print(f"File: {csv_filename}")
+        print(f"Duration: {times[-1]:.2f} seconds")
+        print(f"Samples: {len(times)}")
+        print(f"Sample rate: {sample_rate:.1f} Hz")
+        print(f"Beta: {current_beta:.3f}")
+        print(f"Alpha: {self.smoothAlpha:.3f}")  
+        print(f"Smoothing: {self.smoothingFunction}")
+        
+        print(f"\n=== EULER ANGLE STATISTICS ===")
+        for i, label in enumerate(euler_labels):
+            quat_mean = np.mean(smoothed_euler_angles[:, i])
+            quat_std = np.std(smoothed_euler_angles[:, i])
+            quat_range = np.max(smoothed_euler_angles[:, i]) - np.min(smoothed_euler_angles[:, i])
+            print(f"{label}: Mean={quat_mean:.1f}°, Std={quat_std:.1f}°, Range={quat_range:.1f}°")
+        
+        return {
+            'times': times,
+            'euler_angles': smoothed_euler_angles,
+            'accel_angles': accel_eulers,
+            'settings': {
+                'beta': current_beta,
+                'alpha': self.smoothAlpha,
+                'method': self.smoothingFunction
+            },
+            'plot_filename': plot_filename
+        }
+
     def calibration_beta_tuning_analysis(self, flatSamples, flatTimes,
                                          rightSamples, rightTimes, leftSamples, leftTimes,
                                          upsideDownSamples, upsideDownTimes):
@@ -2306,17 +2506,18 @@ class Hand:
             ax_apply_button.set_facecolor('lightgreen')
             fig.canvas.draw()
             
-            # Reset button color after 2 seconds
+            # Close the plot after a short delay to show the green button
             import threading
-            def reset_button_color():
+            def close_plot():
                 import time
-                time.sleep(2)
-                ax_apply_button.set_facecolor('lightgray')
-                fig.canvas.draw()
-            threading.Thread(target=reset_button_color, daemon=True).start()
+                time.sleep(0.5)  # Brief delay to show the green button
+                plt.close(fig)
+
+            threading.Thread(target=close_plot, daemon=True).start()
+            self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
         
         apply_button.on_clicked(apply_settings)
-        
+
         def apply_custom_smoothing(euler_data, alpha, method='ema'):
             """Apply different smoothing methods to Euler angle data"""
             smoothed_data = np.zeros_like(euler_data)
