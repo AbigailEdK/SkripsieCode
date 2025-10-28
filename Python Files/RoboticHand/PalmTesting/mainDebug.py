@@ -31,7 +31,7 @@ def set_hand_joint_angles(angles_dict):
 
 async def animate_quaternion_cube(hand, update_interval=0.05):
     """
-    Create a real-time animated cube that rotates based on quaternions from the hand class.
+    Create a real-time animated cube with quaternion and accelerometer data plots.
     
     Args:
         hand: Instance of Hand class with palmQuat_WorldFrame or palmQuat_CalibratedFrame
@@ -94,11 +94,115 @@ async def animate_quaternion_cube(hand, update_interval=0.05):
         ax.set_zlabel('Z')
         ax.set_title('Real-time Hand Orientation\n(Red=Top, Blue=Bottom)', fontweight='bold')
 
-    # Set up the figure and 3D axis
-    fig = plt.figure(figsize=(8, 8))
-    ax = fig.add_subplot(111, projection='3d')
+    # Set up the figure with subplots for cube and data plots
+    fig = plt.figure(figsize=(18, 14))
+    
+    # Create subplot layout: 5x3 grid
+    # Row 1: 3D cube (spans 2 columns), Accelerometer data
+    # Row 2: Roll, Pitch, Yaw plots  
+    # Row 3: Gyroscope X, Y, Z plots
+    # Row 4: Magnetometer X, Y, Z plots
+    ax_cube = fig.add_subplot(4, 3, (1, 2), projection='3d')
+    ax_accel = fig.add_subplot(4, 3, 3)
+    ax_roll = fig.add_subplot(4, 3, 4)
+    ax_pitch = fig.add_subplot(4, 3, 5) 
+    ax_yaw = fig.add_subplot(4, 3, 6)
+    ax_gyro_x = fig.add_subplot(4, 3, 7)
+    ax_gyro_y = fig.add_subplot(4, 3, 8)
+    ax_gyro_z = fig.add_subplot(4, 3, 9)
+    ax_mag_x = fig.add_subplot(4, 3, 10)
+    ax_mag_y = fig.add_subplot(4, 3, 11)
+    ax_mag_z = fig.add_subplot(4, 3, 12)
+    
     plt.ion()  # Enable interactive mode
     plt.show(block=False)  # Show window but don't block
+    
+    # Data storage for plots (keep last N seconds of data)
+    max_data_points = 500  # About 10 seconds at 50Hz
+    time_data = collections.deque(maxlen=max_data_points)
+    
+    # Quaternion Euler angles
+    roll_data = collections.deque(maxlen=max_data_points)
+    pitch_data = collections.deque(maxlen=max_data_points)
+    yaw_data = collections.deque(maxlen=max_data_points)
+    
+    # Accelerometer data
+    accel_x_data = collections.deque(maxlen=max_data_points)
+    accel_y_data = collections.deque(maxlen=max_data_points)
+    accel_z_data = collections.deque(maxlen=max_data_points)
+    
+    # Accelerometer-derived angles
+    accel_roll_data = collections.deque(maxlen=max_data_points)
+    accel_pitch_data = collections.deque(maxlen=max_data_points)
+    
+    # Gyroscope data
+    gyro_x_data = collections.deque(maxlen=max_data_points)
+    gyro_y_data = collections.deque(maxlen=max_data_points)
+    gyro_z_data = collections.deque(maxlen=max_data_points)
+    
+    # Magnetometer data
+    mag_x_data = collections.deque(maxlen=max_data_points)
+    mag_y_data = collections.deque(maxlen=max_data_points)
+    mag_z_data = collections.deque(maxlen=max_data_points)
+    
+    # Initialize plot lines
+    roll_line, = ax_roll.plot([], [], 'b-', linewidth=2, label='Quaternion Roll')
+    accel_roll_line, = ax_roll.plot([], [], 'b--', linewidth=1, alpha=0.7, label='Accel Roll')
+    
+    pitch_line, = ax_pitch.plot([], [], 'g-', linewidth=2, label='Quaternion Pitch')
+    accel_pitch_line, = ax_pitch.plot([], [], 'g--', linewidth=1, alpha=0.7, label='Accel Pitch')
+    
+    yaw_line, = ax_yaw.plot([], [], 'r-', linewidth=2, label='Quaternion Yaw')
+    
+    accel_x_line, = ax_accel.plot([], [], 'r-', linewidth=1, label='Accel X')
+    accel_y_line, = ax_accel.plot([], [], 'g-', linewidth=1, label='Accel Y')
+    accel_z_line, = ax_accel.plot([], [], 'b-', linewidth=1, label='Accel Z')
+    
+    # Gyroscope plot lines
+    gyro_x_line, = ax_gyro_x.plot([], [], 'r-', linewidth=1, label='Gyro X')
+    gyro_y_line, = ax_gyro_y.plot([], [], 'g-', linewidth=1, label='Gyro Y') 
+    gyro_z_line, = ax_gyro_z.plot([], [], 'b-', linewidth=1, label='Gyro Z')
+    
+    # Magnetometer plot lines
+    mag_x_line, = ax_mag_x.plot([], [], 'r-', linewidth=1, label='Mag X')
+    mag_y_line, = ax_mag_y.plot([], [], 'g-', linewidth=1, label='Mag Y')
+    mag_z_line, = ax_mag_z.plot([], [], 'b-', linewidth=1, label='Mag Z')
+    
+    # Configure axes
+    for ax, title in [(ax_roll, 'Roll (X)'), (ax_pitch, 'Pitch (Y)'), (ax_yaw, 'Yaw (Z)')]:
+        ax.set_title(title)
+        ax.set_ylabel('Angle (degrees)')
+        ax.set_xlabel('Time (s)')
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+        ax.set_ylim(-180, 180)
+    
+    ax_accel.set_title('Accelerometer Data')
+    ax_accel.set_ylabel('Acceleration (g)')
+    ax_accel.set_xlabel('Time (s)')
+    ax_accel.grid(True, alpha=0.3)
+    ax_accel.legend()
+    ax_accel.set_ylim(-2, 2)
+    
+    # Configure gyroscope axes
+    for ax, title in [(ax_gyro_x, 'Gyroscope X'), (ax_gyro_y, 'Gyroscope Y'), (ax_gyro_z, 'Gyroscope Z')]:
+        ax.set_title(title)
+        ax.set_ylabel('Angular Velocity (deg/s)')
+        ax.set_xlabel('Time (s)')
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+        ax.set_ylim(-500, 500)  # Typical range for gyroscope data
+    
+    # Configure magnetometer axes
+    for ax, title in [(ax_mag_x, 'Magnetometer X'), (ax_mag_y, 'Magnetometer Y'), (ax_mag_z, 'Magnetometer Z')]:
+        ax.set_title(title)
+        ax.set_ylabel('Magnetic Field (µT)')
+        ax.set_xlabel('Time (s)')
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+        ax.set_ylim(-100, 100)  # Typical range for magnetometer data
+    
+    plt.tight_layout()
     
     print("Ready for live data capture.")
     await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
@@ -108,6 +212,7 @@ async def animate_quaternion_cube(hand, update_interval=0.05):
     last_frame_time = None
     last_update_time = 0
     counter = 0
+    start_time = time.perf_counter()
 
     try:
         while plt.fignum_exists(fig.number):  # Continue while window is open
@@ -118,6 +223,7 @@ async def animate_quaternion_cube(hand, update_interval=0.05):
 
                 # > Measure incoming sample rate
                 now = time.perf_counter()
+                relative_time = now - start_time
 
                 if last_frame_time is not None:
                     dt = now - last_frame_time
@@ -133,6 +239,33 @@ async def animate_quaternion_cube(hand, update_interval=0.05):
 
                 # Process the frame through hand object to update quaternions
                 hand._process_packet(frame)
+                
+                # Extract raw sensor data
+                P, fingers = hand._unwrap_packet(frame)
+                palm_acc = P[:3]  # ax, ay, az
+                palm_gyro = P[3:6]  # gx, gy, gz (in degrees/second)
+                palm_mag = P[6:9]  # mx, my, mz
+                
+                # Calculate accelerometer-based angles
+                ax, ay, az = palm_acc
+                gx, gy, gz = palm_gyro
+                mx, my, mz = palm_mag
+                accel_roll = np.arctan2(ay, az) * 180 / np.pi
+                accel_pitch = np.arctan2(-ax, np.sqrt(ay**2 + az**2)) * 180 / np.pi
+
+                # Store data for plotting
+                time_data.append(relative_time)
+                accel_x_data.append(ax)
+                accel_y_data.append(ay)
+                accel_z_data.append(az)
+                accel_roll_data.append(accel_roll)
+                accel_pitch_data.append(accel_pitch)
+                gyro_x_data.append(gx)
+                gyro_y_data.append(gy)
+                gyro_z_data.append(gz)
+                mag_x_data.append(mx)
+                mag_y_data.append(my)
+                mag_z_data.append(mz)
 
                 # Only update display at specified intervals to avoid overwhelming the GUI
                 if now - last_update_time >= update_interval:
@@ -145,12 +278,71 @@ async def animate_quaternion_cube(hand, update_interval=0.05):
                         # Default identity quaternion if no data available
                         current_quat = np.array([0, 0, 0, 1])
                     
-                    # Convert quaternion to rotation matrix
+                    # Convert quaternion to rotation matrix and Euler angles
                     try:
                         rot_matrix = R.from_quat(current_quat).as_matrix()
                         
+                        # Convert to Euler angles (YZX order like in live_beta_tuning_analysis)
+                        rotation = R.from_quat(current_quat)
+                        euler_angles = rotation.as_euler('YZX', degrees=True)
+                        yaw, pitch, roll = euler_angles
+                        
+                        # Store Euler angle data
+                        roll_data.append(roll)
+                        pitch_data.append(pitch)
+                        yaw_data.append(yaw)
+                        
                         # Plot the animated cube
-                        plot_animated_cube(ax, rot_matrix, scale=1.5)
+                        plot_animated_cube(ax_cube, rot_matrix, scale=1.5)
+                        
+                        # Update data plots if we have enough data
+                        if len(time_data) > 1:
+                            time_array = np.array(time_data)
+                            
+                            # Define rolling window parameters
+                            window_duration = 10.0  # Show last 10 seconds of data
+                            current_time = time_array[-1]
+                            window_start = current_time - window_duration
+                            
+                            # Update roll plot
+                            roll_line.set_data(time_array, np.array(roll_data))
+                            accel_roll_line.set_data(time_array, np.array(accel_roll_data))
+                            ax_roll.set_xlim(window_start, current_time)
+                            
+                            # Update pitch plot  
+                            pitch_line.set_data(time_array, np.array(pitch_data))
+                            accel_pitch_line.set_data(time_array, np.array(accel_pitch_data))
+                            ax_pitch.set_xlim(window_start, current_time)
+                            
+                            # Update yaw plot
+                            yaw_line.set_data(time_array, np.array(yaw_data))
+                            ax_yaw.set_xlim(window_start, current_time)
+                            
+                            # Update accelerometer plot
+                            accel_x_line.set_data(time_array, np.array(accel_x_data))
+                            accel_y_line.set_data(time_array, np.array(accel_y_data))
+                            accel_z_line.set_data(time_array, np.array(accel_z_data))
+                            ax_accel.set_xlim(window_start, current_time)
+                            
+                            # Update gyroscope plots
+                            gyro_x_line.set_data(time_array, np.array(gyro_x_data))
+                            ax_gyro_x.set_xlim(window_start, current_time)
+                            
+                            gyro_y_line.set_data(time_array, np.array(gyro_y_data))
+                            ax_gyro_y.set_xlim(window_start, current_time)
+                            
+                            gyro_z_line.set_data(time_array, np.array(gyro_z_data))
+                            ax_gyro_z.set_xlim(window_start, current_time)
+                            
+                            # Update magnetometer plots
+                            mag_x_line.set_data(time_array, np.array(mag_x_data))
+                            ax_mag_x.set_xlim(window_start, current_time)
+                            
+                            mag_y_line.set_data(time_array, np.array(mag_y_data))
+                            ax_mag_y.set_xlim(window_start, current_time)
+                            
+                            mag_z_line.set_data(time_array, np.array(mag_z_data))
+                            ax_mag_z.set_xlim(window_start, current_time)
                         
                         # Update the display
                         fig.canvas.draw_idle()
@@ -160,13 +352,22 @@ async def animate_quaternion_cube(hand, update_interval=0.05):
                         
                         # Print debug info every 50 frames
                         if counter % 50 == 0:
-                            print(f"Frame {counter}: Quat = [{current_quat[0]:.3f}, {current_quat[1]:.3f}, {current_quat[2]:.3f}, {current_quat[3]:.3f}]")
+                            print(f"Frame {counter}: Roll={roll:.1f}°, Pitch={pitch:.1f}°, Yaw={yaw:.1f}°")
+                            print(f"  Accel: X={ax:.2f}, Y={ay:.2f}, Z={az:.2f}")
+                            print(f"  Gyro:  X={gx:.1f}, Y={gy:.1f}, Z={gz:.1f}")
+                            print(f"  Mag:   X={mx:.1f}, Y={my:.1f}, Z={mz:.1f}")
                             
                     except Exception as e:
                         print(f"Rotation conversion error: {e}")
                         # Fallback to identity if quaternion is invalid
                         rot_matrix = np.eye(3)
-                        plot_animated_cube(ax, rot_matrix, scale=1.5)
+                        plot_animated_cube(ax_cube, rot_matrix, scale=1.5)
+                        
+                        # Store zero data
+                        roll_data.append(0)
+                        pitch_data.append(0) 
+                        yaw_data.append(0)
+                        
                         fig.canvas.draw_idle()
                         fig.canvas.flush_events()
 
