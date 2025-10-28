@@ -157,21 +157,25 @@ class Hand:
 
         # === FLAT HAND ===
         # > Record quaternions for flat position in world frame
+        self._reset_filters()
         self._processSamples(flatSamples, flatTimes)
         self.copyQuats("Flat")
 
         # === RIGHT TILT ===
         # > Record quaternions for right tilt position in world frame
+        self._reset_filters()
         self._processSamples(rightSamples, rightTimes)
         self.copyQuats("Right")
 
         # === LEFT TILT ===
         # > Record quaternions for left tilt position in world frame
+        self._reset_filters()
         self._processSamples(leftSamples, leftTimes)
         self.copyQuats("Left")
 
         # === UPSIDE DOWN ===
         # > Record quaternions for upside down position in world frame
+        self._reset_filters()
         self._processSamples(upsideDownSamples, upsideDownTimes)
         self.copyQuats("UpsideDown")
 
@@ -357,8 +361,6 @@ class Hand:
         self._madgwick_to_scipy()
 
         self.correctAngles()
-        
-        self.currentSimWorldQuats.append(self.palmQuat_WorldFrame.copy())
         
         self.betaTestQuaternions.append(self.palmQuat_WorldFrame.copy())
         
