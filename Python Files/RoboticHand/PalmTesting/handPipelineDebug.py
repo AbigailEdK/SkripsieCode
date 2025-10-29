@@ -41,7 +41,7 @@ async def calibrate_position(prompt, command, num_samples):
     await send_command(command)
     return np.array(samples), np.array(timestamps)
 
-async def run_calibration(hand, num_samples = 500):
+async def run_calibration(hand, recording=False, num_samples = 500):
     """Run full splay, roll, flex, and fist calibration, and save to CSV."""
     global flatSamples, flatTimes
     global rightSamples, rightTimes
@@ -77,11 +77,11 @@ async def run_calibration(hand, num_samples = 500):
         upsideDownSamples, upsideDownTimes
     )
 
-    hand.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+    if not recording:
+        hand.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
 
     print("Calibration complete.")
     return hand
-
 
 # def save_calibration_to_csv(filename, splay, splay_t, fist, fist_t, roll, roll_t, flex, flex_t, move, move_t):
 def save_calibration_to_csv(filename, flat, flat_t, right, right_t, left, left_t, upside_down, upside_down_t):
@@ -100,7 +100,6 @@ def save_calibration_to_csv(filename, flat, flat_t, right, right_t, left, left_t
         write_samples("upside_down", upside_down, upside_down_t)
 
     print(f"Calibration data saved to {filename}. Completing calibration.")
-
 
 def load_calibration_from_csv(hand, snip, filename = "palm_calibration.csv"):
     """Load calibration samples directly from a CSV and update global variables."""
@@ -143,6 +142,6 @@ def load_calibration_from_csv(hand, snip, filename = "palm_calibration.csv"):
 
     # hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
     # hand.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
-    hand.calibration_beta_tuning_analysis(flatSamples[:snip], flatTimes[:snip], rightSamples[:snip], rightTimes[:snip], leftSamples[:snip], leftTimes[:snip], upsideDownSamples[:snip], upsideDownTimes[:snip])
+    # hand.calibrationBetaTuningCSV(flatSamples[:snip], flatTimes[:snip], rightSamples[:snip], rightTimes[:snip], leftSamples[:snip], leftTimes[:snip], upsideDownSamples[:snip], upsideDownTimes[:snip])
 
     return hand

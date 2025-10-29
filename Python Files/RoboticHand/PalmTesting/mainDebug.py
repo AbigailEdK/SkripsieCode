@@ -658,6 +658,7 @@ async def live_cube_only(hand, update_interval=0.001):
     from mpl_toolkits.mplot3d import Axes3D
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
     from scipy.spatial.transform import Rotation as R
+    from scipy.signal import savgol_filter
     
     def plot_animated_cube(ax, rotation_matrix, origin=[0, 0, 0], scale=1.0):
         """Plot a single cube with red top face and blue bottom face"""
@@ -715,6 +716,16 @@ async def live_cube_only(hand, update_interval=0.001):
     plt.ion()  # Enable interactive mode
     plt.show(block=False)  # Show window but don't block
     
+    # Smoothing parameters and data buffers
+    alpha = 0.95  # Smoothing factor for Savitzky-Golay filter
+    window_length = 15  # Window size for Savgol filter (must be odd)
+    polyorder = 3  # Polynomial order for Savgol filter
+    min_buffer_size = window_length  # Minimum buffer size before applying smoothing
+    
+    # Data storage for smoothing (keep rolling buffer)
+    max_smooth_points = 50  # Keep buffer reasonably sized
+    euler_buffer = collections.deque(maxlen=max_smooth_points)  # [roll, pitch, yaw] history
+    
     print("Ready for live data capture (cube only).")
     await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
     await send_command("POLL")
@@ -760,11 +771,44 @@ async def live_cube_only(hand, update_interval=0.001):
                         # Default identity quaternion if no data available
                         current_quat = np.array([0, 0, 0, 1])
                     
-                    # Convert quaternion to rotation matrix
+                    # Convert quaternion to Euler angles first
                     try:
-                        rot_matrix = R.from_quat(current_quat).as_matrix()
+                        rotation = R.from_quat(current_quat)
+                        euler_angles = rotation.as_euler('YZX', degrees=True)
+                        yaw, pitch, roll = euler_angles
                         
-                        # Plot the animated cube
+                        # Store current Euler angles in buffer
+                        euler_buffer.append([roll, pitch, yaw])
+                        
+                        # Apply Savitzky-Golay smoothing if we have enough data
+                        if len(euler_buffer) >= min_buffer_size:
+                            # Convert buffer to numpy array for processing
+                            euler_array = np.array(euler_buffer)
+                            
+                            try:
+                                # Apply Savgol filter to each axis independently
+                                smoothed_roll = savgol_filter(euler_array[:, 0], window_length, polyorder, mode='interp')[-1]
+                                smoothed_pitch = savgol_filter(euler_array[:, 1], window_length, polyorder, mode='interp')[-1]
+                                smoothed_yaw = savgol_filter(euler_array[:, 2], window_length, polyorder, mode='interp')[-1]
+                                
+                                # Blend smoothed and raw using alpha parameter
+                                final_roll = alpha * smoothed_roll + (1 - alpha) * roll
+                                final_pitch = alpha * smoothed_pitch + (1 - alpha) * pitch
+                                final_yaw = alpha * smoothed_yaw + (1 - alpha) * yaw
+                                
+                            except Exception as savgol_error:
+                                # Fallback to raw angles if Savgol fails
+                                print(f"Savgol filter failed: {savgol_error}, using raw angles")
+                                final_roll, final_pitch, final_yaw = roll, pitch, yaw
+                        else:
+                            # Use raw angles until we have enough data for smoothing
+                            final_roll, final_pitch, final_yaw = roll, pitch, yaw
+                        
+                        # Convert smoothed Euler angles back to rotation matrix for cube display
+                        smoothed_rotation = R.from_euler('YZX', [final_yaw, final_pitch, final_roll], degrees=True)
+                        rot_matrix = smoothed_rotation.as_matrix()
+                        
+                        # Plot the animated cube with smoothed rotation
                         plot_animated_cube(ax, rot_matrix, scale=1.5)
                         
                         # Update the display
@@ -775,10 +819,9 @@ async def live_cube_only(hand, update_interval=0.001):
                         
                         # Print debug info every 50 frames
                         if counter % 50 == 0:
-                            rotation = R.from_quat(current_quat)
-                            euler_angles = rotation.as_euler('YZX', degrees=True)
-                            yaw, pitch, roll = euler_angles
-                            print(f"Frame {counter}: Roll={roll:.1f}°, Pitch={pitch:.1f}°, Yaw={yaw:.1f}°")
+                            print(f"Frame {counter}: Raw Roll={roll:.1f}°, Pitch={pitch:.1f}°, Yaw={yaw:.1f}°")
+                            if len(euler_buffer) >= min_buffer_size:
+                                print(f"             Smoothed Roll={final_roll:.1f}°, Pitch={final_pitch:.1f}°, Yaw={final_yaw:.1f}°")
                             
                     except Exception as e:
                         print(f"Rotation conversion error: {e}")
@@ -807,6 +850,8 @@ async def main():
     currentSimFrames = []
     currentSimTimes = []
     global samplesToTake
+    rawCalibrationFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\palm_calibration.csv"
+    rawMotionFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\rawCalibrationAndMotion_recording.csv"
 
     user_input = await asyncio.to_thread(input, f"Enter number of samples to take for calibration (current: {samplesToTake}): ")
     try:
@@ -814,15 +859,17 @@ async def main():
         print(f"Samples to take set to: {samplesToTake}")
     except ValueError:
         print(f"Invalid input. Using default: {samplesToTake}")
-
-    # Choose mode: 'record', 'animate', 'liveGraphs', 'liveCube', 'beta', 'sticky', 'live', or default
-    # 'animate' = cube + all sensor graphs, 'liveGraphs' = 9 sensor graphs only, 'liveCube' = cube only
-    mode = 'liveGraphs'  # Change this to any of the available modes
+ 
+    # Available modes: 'recordCalibAndMotion', 'recordAndPlotRaw', 'rawSensorAnalysis', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky'
+    # 'recordCalibAndMotion' = record to CSV only, 'recordAndPlotRaw' = record + plot raw sensor data
+    # 'rawSensorAnalysis' = interactive analysis of recorded raw sensor data with smoothing controls
+    # 'liveGraphAndCube' = cube + all sensor graphs, 'liveGraphs' = 9 sensor graphs only, 'liveCube' = cube only
+    mode = 'liveCube'  # Change this to any of the available modes
     
-    if mode == 'live': # Tune beta parameter with recorded motion data
-        hand.live_beta_tuning_analysis('quaternion_recording.csv')
+    if mode == 'calibMotion': # Tune beta parameter with recorded motion data
+        hand.live_beta_tuning_analysis(rawCalibrationFile)
 
-    elif mode == 'record': # Record calibration and motion data to CSV
+    elif mode == 'recordCalibAndMotion': # Record calibration and motion data to CSV
         import csv
         
         # Connect to Bluetooth device
@@ -833,11 +880,11 @@ async def main():
         
         # Run calibration routine
         print("Running calibration routine...")
-        hand = await run_calibration(hand, samplesToTake)
+        hand = await run_calibration(hand, True, samplesToTake)
         print("Calibration complete.")
         
         # Prepare for recording
-        print("Ready to record quaternion data.")
+        print("Ready to record raw data.")
         await asyncio.to_thread(input, "Press Enter to START recording...")
         
         # Start data collection
@@ -900,7 +947,7 @@ async def main():
             
             # Save recorded data to CSV
             if recorded_data:
-                filename = f"quaternion_recording.csv"
+                filename = f"rawCalibrationAndMotion_recording.csv"
                 
                 # Create header for sensor data only
                 header = ['Time'] + \
@@ -928,7 +975,183 @@ async def main():
             print(f"Sensor data saved to {filename}.")
             await disconnect_ble()
     
-    elif mode == 'animate': # Animate a cube using live BLE data
+    elif mode == 'recordAndPlotRaw': # Record sensor data and plot raw accel, gyro, mag data
+        import csv
+        import matplotlib.pyplot as plt
+        
+        # Connect to Bluetooth device
+        print("Connecting to Bluetooth device...")
+        if not await connect_ble():
+            print("Failed to connect to BLE device. Exiting.")
+            return
+        
+        # Run calibration routine
+        print("Running calibration routine...")
+        await send_command("CALIB1")
+        await asyncio.sleep(10) 
+        await send_command("CALIB1")
+        print("Calibration complete.")
+        
+        # Prepare for recording
+        print("Ready to record raw sensor data.")
+        await asyncio.to_thread(input, "Press Enter to START recording...")
+        
+        # Start data collection
+        await send_command("POLL")
+        
+        recorded_data = []
+        frame_times = collections.deque(maxlen=100)
+        last_frame_time = None
+        start_time = time.perf_counter()
+        
+        print("Recording raw sensor data... Press Enter to STOP recording.")
+        
+        # Create a task to monitor for Enter key press
+        async def wait_for_enter():
+            await asyncio.to_thread(input)
+            return True
+        
+        enter_task = asyncio.create_task(wait_for_enter())
+        
+        try:
+            while not enter_task.done():
+                # Get live BLE data
+                frame = await get_full_hand_frame_async()
+                
+                if frame is not None:
+                    # Measure sample rate and timing
+                    now = time.perf_counter()
+                    relative_time = now - start_time
+                    
+                    if last_frame_time is not None:
+                        dt = now - last_frame_time
+                        frame_times.append(dt)
+                        
+                        # Update sample rate estimate
+                        if len(frame_times) > 5:
+                            avg_dt = sum(frame_times) / len(frame_times)
+                            smoothed_freq = 1.0 / avg_dt
+                            hand.update_sample_rate(smoothed_freq)
+                    
+                    last_frame_time = now
+                    
+                    # Extract palm sensor data (no quaternion processing)
+                    P, fingers = hand._unwrap_packet(frame)
+                    palm_acc = P[:3]  # ax, ay, az
+                    palm_gyr = P[3:6]  # gx, gy, gz
+                    palm_mag = P[6:9]  # mx, my, mz
+                    
+                    # Store record: [time, palm_acc(x,y,z), palm_gyr(x,y,z), palm_mag(x,y,z)]
+                    record = [relative_time] + palm_acc.tolist() + palm_gyr.tolist() + palm_mag.tolist()
+                    recorded_data.append(record)
+                
+                await asyncio.sleep(0.001)  # Small delay for event loop
+                
+        except Exception as e:
+            print(f"Recording error: {e}")
+        finally:
+            # Stop polling
+            await send_command("POLL")
+            enter_task.cancel()
+            
+            # Save recorded data to CSV
+            if recorded_data:
+                filename = f"raw_sensor_recording.csv"
+                
+                # Create header for sensor data only
+                header = ['Time', 'Acc_X', 'Acc_Y', 'Acc_Z', 'Gyro_X', 'Gyro_Y', 'Gyro_Z', 'Mag_X', 'Mag_Y', 'Mag_Z']
+                
+                with open(filename, 'w', newline='') as csvfile:
+                    writer = csv.writer(csvfile)
+                    writer.writerow(header)
+                    writer.writerows(recorded_data)
+                
+                print(f"Recorded {len(recorded_data)} samples to {filename}")
+                print(f"Recording duration: {recorded_data[-1][0]:.2f} seconds")
+                
+                # Calculate and display stats
+                if len(frame_times) > 0:
+                    avg_sample_rate = 1.0 / (sum(frame_times) / len(frame_times))
+                    print(f"Average sample rate: {avg_sample_rate:.1f} Hz")
+                
+                # Now plot the recorded data
+                print("Plotting recorded sensor data...")
+                
+                # Convert to numpy arrays for easier plotting
+                data_array = np.array(recorded_data)
+                times = data_array[:, 0]
+                acc_data = data_array[:, 1:4]   # Accelerometer X, Y, Z
+                gyro_data = data_array[:, 4:7]  # Gyroscope X, Y, Z  
+                mag_data = data_array[:, 7:10]  # Magnetometer X, Y, Z
+                
+                # Create the plot with 3x3 grid
+                fig, axes = plt.subplots(3, 3, figsize=(15, 12))
+                
+                # Accelerometer plots
+                ax_acc_x, ax_acc_y, ax_acc_z = axes[0, :]
+                ax_acc_x.plot(times, acc_data[:, 0], 'r-', linewidth=1)
+                ax_acc_x.set_title('Accelerometer X')
+                ax_acc_x.set_ylabel('Acceleration (g)')
+                ax_acc_x.grid(True, alpha=0.3)
+                
+                ax_acc_y.plot(times, acc_data[:, 1], 'g-', linewidth=1)
+                ax_acc_y.set_title('Accelerometer Y')
+                ax_acc_y.set_ylabel('Acceleration (g)')
+                ax_acc_y.grid(True, alpha=0.3)
+                
+                ax_acc_z.plot(times, acc_data[:, 2], 'b-', linewidth=1)
+                ax_acc_z.set_title('Accelerometer Z')
+                ax_acc_z.set_ylabel('Acceleration (g)')
+                ax_acc_z.grid(True, alpha=0.3)
+                
+                # Gyroscope plots
+                ax_gyro_x, ax_gyro_y, ax_gyro_z = axes[1, :]
+                ax_gyro_x.plot(times, gyro_data[:, 0], 'r-', linewidth=1)
+                ax_gyro_x.set_title('Gyroscope X')
+                ax_gyro_x.set_ylabel('Angular Velocity (deg/s)')
+                ax_gyro_x.grid(True, alpha=0.3)
+                
+                ax_gyro_y.plot(times, gyro_data[:, 1], 'g-', linewidth=1)
+                ax_gyro_y.set_title('Gyroscope Y')
+                ax_gyro_y.set_ylabel('Angular Velocity (deg/s)')
+                ax_gyro_y.grid(True, alpha=0.3)
+                
+                ax_gyro_z.plot(times, gyro_data[:, 2], 'b-', linewidth=1)
+                ax_gyro_z.set_title('Gyroscope Z')
+                ax_gyro_z.set_ylabel('Angular Velocity (deg/s)')
+                ax_gyro_z.grid(True, alpha=0.3)
+                
+                # Magnetometer plots
+                ax_mag_x, ax_mag_y, ax_mag_z = axes[2, :]
+                ax_mag_x.plot(times, mag_data[:, 0], 'r-', linewidth=1)
+                ax_mag_x.set_title('Magnetometer X')
+                ax_mag_x.set_ylabel('Magnetic Field (µT)')
+                ax_mag_x.set_xlabel('Time (s)')
+                ax_mag_x.grid(True, alpha=0.3)
+                
+                ax_mag_y.plot(times, mag_data[:, 1], 'g-', linewidth=1)
+                ax_mag_y.set_title('Magnetometer Y')
+                ax_mag_y.set_ylabel('Magnetic Field (µT)')
+                ax_mag_y.set_xlabel('Time (s)')
+                ax_mag_y.grid(True, alpha=0.3)
+                
+                ax_mag_z.plot(times, mag_data[:, 2], 'b-', linewidth=1)
+                ax_mag_z.set_title('Magnetometer Z')
+                ax_mag_z.set_ylabel('Magnetic Field (µT)')
+                ax_mag_z.set_xlabel('Time (s)')
+                ax_mag_z.grid(True, alpha=0.3)
+                
+                plt.tight_layout()
+                plt.suptitle(f'Raw Sensor Data Recording - Duration: {times[-1]:.2f}s', fontsize=16, y=0.98)
+                plt.show()
+                
+                print("Plot displayed. Close the plot window to continue.")
+            else:
+                print("No data recorded.")
+
+            await disconnect_ble()
+    
+    elif mode == 'liveGraphAndCube': # Animate a cube using live BLE data
         if not await connect_ble():
             return
         
@@ -955,15 +1178,34 @@ async def main():
 
         await live_cube_only(hand, 0.01)  # 100 fps update rate
             
-    elif mode == 'beta': # Tune beta parameter on recorded calibration data
-        hand = load_calibration_from_csv(hand, snip=samplesToTake) # Existing data
+    elif mode == 'calibBeta': # Tune beta parameter on recorded calibration data
+        hand.calibrationBetaTuningCSV(rawCalibrationFile, snip=samplesToTake) # Existing data
         return
     
     elif mode == 'sticky': # Tune beta on calibrated data, then run something live
         hand = load_calibration_from_csv(hand, snip=samplesToTake)
         hand.plotCalibrationData()
         # hand.set_beta_data_analysis('quaternion_recording.csv')
-        hand.live_beta_tuning_analysis('quaternion_recording.csv')
+        hand.live_beta_tuning_analysis(rawMotionFile)
+
+    elif mode == 'rawSensorAnalysis': # Interactive analysis of recorded raw sensor data
+        print(f"Loading raw sensor data from {rawCalibrationFile}...")
+        
+        # * Calibrate raw motion data with interactive smoothing parameter tuning
+        hand.calibrateRawMotionData(rawCalibrationFile)
+        
+    elif mode == 'tuneRawAndCalib':
+        # > Read in raw motion data and tune smoothing parameters
+        print(f"Loading raw sensor data from {rawMotionFile}...")
+        hand.calibrateRawMotionData(rawMotionFile)
+
+        # > Tune smoothing parameters on calibration data quaternions
+        print(f"Applying palm calibration from {rawCalibrationFile}...")
+        hand.calibrationBetaTuningCSV(rawCalibrationFile)
+
+        # > Plot motion data with calibrated parameters
+        # hand.set_beta_data_analysis(rawMotionFile)
+        hand.live_beta_tuning_analysis(rawMotionFile)
 
     else:
         p.connect(p.GUI) # Open simulation with GUI
@@ -1028,7 +1270,6 @@ async def main():
             await disconnect_ble()
             p.disconnect()
             
-
 # -------------------------
 # Entry point
 # -------------------------

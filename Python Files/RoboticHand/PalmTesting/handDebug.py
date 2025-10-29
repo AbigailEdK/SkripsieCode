@@ -5,6 +5,10 @@ import matplotlib.pyplot as plt
 import csv
 import re
 import os
+import matplotlib.pyplot as plt
+from matplotlib.widgets import Slider, RadioButtons, Button
+from scipy.signal import savgol_filter, medfilt
+from scipy import ndimage
 
 class Hand:
     """
@@ -72,8 +76,14 @@ class Hand:
         self.madgBeta = 0.15  # Madgwick filter gain
         
         # === SMOOTHING PARAMETERS ===
-        self.smoothAlpha = 0.1      # Smoothing alpha (EMA factor)
-        self.smoothingFunction = 'ema'  # Smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
+        self.quatAlpha = 0.1      # Smoothing alpha (EMA factor)
+        self.quatSmoothingMethod = 'ema'  # Smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
+        
+        # === RAW SENSOR SMOOTHING PARAMETERS ===
+        self.accelAlpha = 0.1       # Accelerometer smoothing alpha
+        self.gyroAlpha = 0.1        # Gyroscope smoothing alpha  
+        self.magAlpha = 0.1         # Magnetometer smoothing alpha
+        self.rawSmoothingMethod = 'ema'  # Raw sensor smoothing method
         
         # === LIVE SMOOTHING STATE ===
         self._live_smoothing_initialized = False  # Will be set to True by _init_live_smoothing()
@@ -135,17 +145,24 @@ class Hand:
         self.palmAcc_Left, self.fingerAcc_Left = self._extract_accel(leftSamples)
         self.palmAcc_UpsideDown, self.fingerAcc_UpsideDown = self._extract_accel(upsideDownSamples)
         
-        self.calibration_beta_tuning_analysis(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+        # self.calibrationBetaTuningLive(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
 
+        self.madgBeta = 0.85
+        self.quatAlpha = 0.95
+        self.rawSmoothingMethod = 'savgol'
+        self.quatSmoothingMethod = 'savgol'
+        self.accelAlpha = 0.8
+        self.magAlpha = 0.88
+        self.gyroAlpha = 0.93
+
+        self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
         # # === PRINT CALIBRATION DATA ===
         # self.angles_right, self.angles_left, self.angles_upside_down = self._computeAngles()
         # # self._printQuats()
 
-        # self.calibration_beta_tuning_analysis(flatSamples, flatTimes,
+        # self.calibrationBetaTuningCSV(flatSamples, flatTimes,
         #                                      rightSamples, rightTimes, leftSamples, leftTimes,
         #                                      upsideDownSamples, upsideDownTimes)
-        self.setAnchors()
-        self.calibrated = True
 
     def setAnchors(self):
         # Set anchor points for the hand model based on calibrated positions
@@ -178,6 +195,9 @@ class Hand:
         self._reset_filters()
         self._processSamples(upsideDownSamples, upsideDownTimes)
         self.copyQuats("UpsideDown")
+
+        self.setAnchors()
+        self.calibrated = True
 
     def copyQuats(self, position_name):
         if position_name == "Flat":
@@ -243,6 +263,11 @@ class Hand:
         # | Takes in a list of samples and their timestamps, updates filters accordingly, 
         # | divides them into frames, and processes each individually. 
     def _processSamples(self, samples, timestamps, runtype="Normal"):
+        
+        if self.calibrated:
+            # > Smooth raw sensor data before processing
+            samples = self._smoothMotionData(samples)
+
         for i, frame in enumerate(samples):
             if i == 0:
                 dt = 0.0
@@ -286,6 +311,7 @@ class Hand:
                     print("Invalid palm data")
                 return
 
+            # self._smoothRawData(P, fingers)
             self._update_madgwick(P, fingers)
 
         except Exception as e:
@@ -293,9 +319,10 @@ class Hand:
                 print(f"Error processing packet: {e}")
 
     # * Split a single flattened data frame into palm and 5 finger arrays.
-    def _unwrap_packet(self, vals):
+    def _unwrap_packet(self, frame):
         """
         Split a single flattened data frame into palm and 5 finger arrays.
+        frame = [ax, ay, az, gx, gy, gz, mx, my, mz, f1_ax, f1_ay, f1_az, f1_gx, f1_gy, f1_gz, ..., f5_gz]
         ------------------------------------------------------------------
         P = [ax, ay, az, gx, gy, gz, mx, my, mz]  # Palm
         fingers = [
@@ -307,13 +334,15 @@ class Hand:
         ]
         """
 
-        vals = np.array(vals)
-        P = vals[0:9]
-        # fingers = vals[9:].reshape(5, 6)
+        frame = np.array(frame)
+        P = frame[0:9]
+        # fingers = frame[9:].reshape(5, 6)
         fingers = np.zeros((5, 6))
 
         return P, fingers
 
+    # def _smoothRawData(self, P, fingers):
+        
 # endregion
 
 # region QUATERNION UPDATES
@@ -1400,6 +1429,7 @@ class Hand:
     # --------------- LIVE SMOOTHING FUNCTIONS ---------------
     # --------------------------------------------------------
     
+    # * Initialize live smoothing state variables
     def _init_live_smoothing(self):
         """Initialize live smoothing state variables"""
         if not hasattr(self, '_live_smoothing_initialized') or not self._live_smoothing_initialized:
@@ -1424,6 +1454,7 @@ class Hand:
             
             self._live_smoothing_initialized = True
 
+    # * Reset live smoothing state variables
     def reset_live_smoothing(self):
         """Reset all live smoothing state variables"""
         self._ema_prev = None
@@ -1435,13 +1466,14 @@ class Hand:
         if hasattr(self, '_live_smoothing_initialized'):
             del self._live_smoothing_initialized
 
+    # * Exponential Moving Average (EMA) smoothing applied to live incoming data
     def smooth_live_ema(self, new_data, alpha=None):
         """
         Apply EMA smoothing to live incoming data.
         
         Parameters:
             new_data: np.array of shape (n,) - new data point(s)
-            alpha: smoothing factor, uses self.smoothAlpha if None
+            alpha: smoothing factor, uses self.quatAlpha if None
             
         Returns:
             smoothed_data: np.array of same shape as new_data
@@ -1449,7 +1481,7 @@ class Hand:
         self._init_live_smoothing()
         
         if alpha is None:
-            alpha = self.smoothAlpha
+            alpha = self.quatAlpha
             
         new_data = np.atleast_1d(new_data)
         
@@ -1464,13 +1496,14 @@ class Hand:
         
         return smoothed
 
+    # * 1D Kalman filter applied to live incoming data
     def smooth_live_kalman(self, new_data, alpha=None):
         """
         Apply 1D Kalman filter to live incoming data.
         
         Parameters:
             new_data: np.array of shape (n,) - new data point(s)
-            alpha: controls noise ratio, uses self.smoothAlpha if None
+            alpha: controls noise ratio, uses self.quatAlpha if None
             
         Returns:
             smoothed_data: np.array of same shape as new_data
@@ -1478,7 +1511,7 @@ class Hand:
         self._init_live_smoothing()
         
         if alpha is None:
-            alpha = self.smoothAlpha
+            alpha = self.quatAlpha
             
         new_data = np.atleast_1d(new_data)
         
@@ -1503,13 +1536,14 @@ class Hand:
         
         return self._kalman_state.copy()
 
+    # * Savitzky-Golay filter applied to live incoming data
     def smooth_live_savgol(self, new_data, alpha=None):
         """
         Apply Savitzky-Golay filter to live incoming data using a sliding buffer.
         
         Parameters:
             new_data: np.array of shape (n,) - new data point(s)  
-            alpha: controls window size, uses self.smoothAlpha if None
+            alpha: controls window size, uses self.quatAlpha if None
             
         Returns:
             smoothed_data: np.array of same shape as new_data
@@ -1517,7 +1551,7 @@ class Hand:
         self._init_live_smoothing()
         
         if alpha is None:
-            alpha = self.smoothAlpha
+            alpha = self.quatAlpha
             
         new_data = np.atleast_1d(new_data)
         
@@ -1565,13 +1599,14 @@ class Hand:
             # Fallback to EMA
             return self.smooth_live_ema(new_data, alpha)
 
+    # * Gaussian filter applied to live incoming data
     def smooth_live_gaussian(self, new_data, alpha=None):
         """
         Apply Gaussian filter to live incoming data using a sliding buffer.
         
         Parameters:
             new_data: np.array of shape (n,) - new data point(s)
-            alpha: controls smoothing strength, uses self.smoothAlpha if None
+            alpha: controls smoothing strength, uses self.quatAlpha if None
             
         Returns:
             smoothed_data: np.array of same shape as new_data
@@ -1579,7 +1614,7 @@ class Hand:
         self._init_live_smoothing()
         
         if alpha is None:
-            alpha = self.smoothAlpha
+            alpha = self.quatAlpha
             
         new_data = np.atleast_1d(new_data)
         
@@ -1619,13 +1654,14 @@ class Hand:
         except ImportError:
             return self.smooth_live_ema(new_data, alpha)
 
+    # * Median filter followed by EMA smoothing live incoming data
     def smooth_live_median(self, new_data, alpha=None):
         """
         Apply median filter followed by EMA to live incoming data.
         
         Parameters:
             new_data: np.array of shape (n,) - new data point(s)
-            alpha: controls filter parameters, uses self.smoothAlpha if None
+            alpha: controls filter parameters, uses self.quatAlpha if None
             
         Returns:
             smoothed_data: np.array of same shape as new_data
@@ -1633,7 +1669,7 @@ class Hand:
         self._init_live_smoothing()
         
         if alpha is None:
-            alpha = self.smoothAlpha
+            alpha = self.quatAlpha
             
         new_data = np.atleast_1d(new_data)
         
@@ -1674,6 +1710,7 @@ class Hand:
         except Exception:
             return self.smooth_live_ema(new_data, alpha)
 
+    # * General method to apply selected live smoothing method
     def apply_live_smoothing(self, new_data, method=None, alpha=None):
         """
         Apply the specified smoothing method to live incoming data.
@@ -1681,14 +1718,14 @@ class Hand:
         Parameters:
             new_data: np.array of shape (n,) - new data point(s)
             method: str, one of ['ema', 'kalman', 'savgol', 'gaussian', 'median'] 
-                   or None to use self.smoothingFunction
-            alpha: smoothing parameter or None to use self.smoothAlpha
+                   or None to use self.quatSmoothingMethod
+            alpha: smoothing parameter or None to use self.quatAlpha
             
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
         if method is None:
-            method = self.smoothingFunction
+            method = self.quatSmoothingMethod
             
         if method == 'ema':
             return self.smooth_live_ema(new_data, alpha)
@@ -1706,7 +1743,13 @@ class Hand:
 
 # endregion
 
-    def _calibrateFromCSV(self, filename):
+# region CSV FILE READING
+    # --------------------------------------------------------
+    # ------------------- CSV FILE READING -------------------
+    # --------------------------------------------------------
+
+    # * Read calibration data from CSV and return samples and timestamps
+    def _readCalibrationData(self, filename):
         flatSamples, flatTimes = [], []
         rightSamples, rightTimes = [], []
         leftSamples, leftTimes = [], []
@@ -1737,10 +1780,10 @@ class Hand:
         leftSamples, leftTimes = np.array(leftSamples), np.array(leftTimes)
         upsideDownSamples, upsideDownTimes = np.array(upsideDownSamples), np.array(upsideDownTimes)
 
-        # hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
-        self.calibrate(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+        return flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes
 
-    def live_beta_tuning_analysis(self, csv_filename):
+    # * Read palm motion data from CSV and return samples, timestamps, sample rate, and sensor arrays
+    def _readPalmMotionData(self, filename):
         """
         Interactive beta tuning analysis tool.
         Cycles through beta values from 0.01 to 0.91 in steps of 0.01,
@@ -1751,11 +1794,9 @@ class Hand:
             csv_filename: Path to CSV file containing sensor data recorded with record mode
         """
         import csv
-        import matplotlib.pyplot as plt
-        from matplotlib.widgets import Slider
         from scipy.spatial.transform import Rotation as R
         
-        print(f"Starting beta tuning analysis for {csv_filename}")
+        print(f"Starting beta tuning analysis for {filename}")
         
         # Read sensor data from CSV
         times = []
@@ -1764,7 +1805,7 @@ class Hand:
         palm_gyros = []
         palm_mags = []
         
-        with open(csv_filename, 'r') as csvfile:
+        with open(filename, 'r') as csvfile:
             reader = csv.reader(csvfile)
             header = next(reader)  # Skip header
             
@@ -1790,6 +1831,501 @@ class Hand:
         avg_dt = np.mean(dt_samples)
         sample_rate = 1.0 / avg_dt
         print(f"Average sample rate: {sample_rate:.1f} Hz")
+
+        return samples, times, sample_rate, palm_accels, palm_gyros, palm_mags
+
+# endregion
+
+# region RAW CALIBRATION DATA SMOOTHING
+    # --------------------------------------------------------
+    # ------------ RAW CALIBRATION DATA SMOOTHING ------------
+    # --------------------------------------------------------
+    # * Based on the smoothing methods and alphas selected, smooth the calibration data samples
+    def _smoothCalibrationData(self, flatSamples, rightSamples, leftSamples, upsideDownSamples):
+        if self.rawSmoothingMethod == 'ema':
+            flatSamples = self._splitAndSmoothEMA(flatSamples)
+            rightSamples = self._splitAndSmoothEMA(rightSamples)
+            leftSamples = self._splitAndSmoothEMA(leftSamples)
+            upsideDownSamples = self._splitAndSmoothEMA(upsideDownSamples)
+        elif self.rawSmoothingMethod == 'kalman':
+            flatSamples = self._splitAndSmoothKalman(flatSamples)
+            rightSamples = self._splitAndSmoothKalman(rightSamples)
+            leftSamples = self._splitAndSmoothKalman(leftSamples)
+            upsideDownSamples = self._splitAndSmoothKalman(upsideDownSamples)
+        elif self.rawSmoothingMethod == 'savgol':
+            flatSamples = self._splitAndSmoothSavgol(flatSamples)
+            rightSamples = self._splitAndSmoothSavgol(rightSamples)
+            leftSamples = self._splitAndSmoothSavgol(leftSamples)
+            upsideDownSamples = self._splitAndSmoothSavgol(upsideDownSamples)
+        elif self.rawSmoothingMethod == 'gaussian':
+            flatSamples = self._splitAndSmoothGaussian(flatSamples)
+            rightSamples = self._splitAndSmoothGaussian(rightSamples)
+            leftSamples = self._splitAndSmoothGaussian(leftSamples)
+            upsideDownSamples = self._splitAndSmoothGaussian(upsideDownSamples)
+        elif self.rawSmoothingMethod == 'median':
+            flatSamples = self._splitAndSmoothMedian(flatSamples)
+            rightSamples = self._splitAndSmoothMedian(rightSamples)
+            leftSamples = self._splitAndSmoothMedian(leftSamples)
+            upsideDownSamples = self._splitAndSmoothMedian(upsideDownSamples)
+
+        return flatSamples, rightSamples, leftSamples, upsideDownSamples
+
+    # * Based on the smoothing methods and alphas selected, smooth the motion data samples
+    def _smoothMotionData(self, data):
+        if self.rawSmoothingMethod == 'ema':
+            return self._splitAndSmoothEMA(data)
+        elif self.rawSmoothingMethod == 'kalman':
+            return self._splitAndSmoothKalman(data)
+        elif self.rawSmoothingMethod == 'savgol':
+            return self._splitAndSmoothSavgol(data)
+        elif self.rawSmoothingMethod == 'gaussian':
+            return self._splitAndSmoothGaussian(data)
+        elif self.rawSmoothingMethod == 'median':
+            return self._splitAndSmoothMedian(data)
+        else:
+            return data
+
+    # * Split data into individual sensor arrays
+    def _splitData(self, data):
+        """Split data into individual sensor arrays"""
+        P = data[:, :9]  # Cut out first 9 columns (palm values)
+
+        accel = P[:, 0:3] # Slice first 3 columns for accelerometer
+        gyro = P[:, 3:6]  # Slice next 3 columns for gyroscope
+        mag = P[:, 6:9]   # Slice last 3 columns for magnetometer
+        
+        return accel, gyro, mag # shapes : (n,3), (n,3), (n,3) [n = number of samples taken]
+
+    # * Split data into sensors and apply EMA smoothing
+    def _splitAndSmoothEMA(self, data):
+        accel, gyro, mag = self._splitData(data)
+
+        accel_smooth = self._smoothEMA(accel, self.accelAlpha)
+        gyro_smooth = self._smoothEMA(gyro, self.gyroAlpha)
+        mag_smooth = self._smoothEMA(mag, self.magAlpha)
+        return np.column_stack((accel_smooth, gyro_smooth, mag_smooth))
+    
+    # * Split data into sensors and apply Kalman filter smoothing
+    def _splitAndSmoothKalman(self, data):
+        accel, gyro, mag = self._splitData(data)
+        accel_smooth = self._smoothKalman(accel, self.accelAlpha)
+        gyro_smooth = self._smoothKalman(gyro, self.gyroAlpha)
+        mag_smooth = self._smoothKalman(mag, self.magAlpha)
+        return np.column_stack((accel_smooth, gyro_smooth, mag_smooth))
+    
+    # * Split data into sensors and apply Savitzky-Golay filter smoothing
+    def _splitAndSmoothSavgol(self, data):
+        accel, gyro, mag = self._splitData(data)
+        accel_smooth = self._smoothSavgol(accel, self.accelAlpha)
+        gyro_smooth = self._smoothSavgol(gyro, self.gyroAlpha)
+        mag_smooth = self._smoothSavgol(mag, self.magAlpha)
+        return np.column_stack((accel_smooth, gyro_smooth, mag_smooth))
+    
+    # * Split data into sensors and apply Gaussian filter smoothing
+    def _splitAndSmoothGaussian(self, data):
+        accel, gyro, mag = self._splitData(data)
+        accel_smooth = self._smoothGaussian(accel, self.accelAlpha)
+        gyro_smooth = self._smoothGaussian(gyro, self.gyroAlpha)
+        mag_smooth = self._smoothGaussian(mag, self.magAlpha)
+        return np.column_stack((accel_smooth, gyro_smooth, mag_smooth))
+    
+    # * Split data into sensors and apply Median filter smoothing
+    def _splitAndSmoothMedian(self, data):
+        accel, gyro, mag = self._splitData(data)
+        accel_smooth = self._smoothMedian(accel, self.accelAlpha)
+        gyro_smooth = self._smoothMedian(gyro, self.gyroAlpha)
+        mag_smooth = self._smoothMedian(mag, self.magAlpha)
+        return np.column_stack((accel_smooth, gyro_smooth, mag_smooth))
+
+    # * Exponential Moving Average smoothing on array of data
+    def _smoothEMA(self, data, alpha):
+        smoothed = np.zeros_like(data)
+        smoothed[0] = data[0]
+        for t in range(1, len(data)):
+            smoothed[t] = alpha * data[t] + (1 - alpha) * smoothed[t-1]
+        return smoothed
+    
+    # * Simple 1D Kalman filter smoothing on array of data
+    def _smoothKalman(self, data, alpha):
+        smoothed = np.zeros_like(data)
+        Q = (1 - alpha) * 0.1
+        R = alpha * 0.1
+        
+        x = data[0]
+        P = 1.0
+        smoothed[0] = x
+        
+        for t in range(1, len(data)):
+            P = P + Q
+            K = P / (P + R)
+            x = x + K * (data[t] - x)
+            P = (1 - K) * P
+            smoothed[t] = x
+            
+        return smoothed
+    
+    # * Savitzky-Golay filter smoothing on array of data
+    def _smoothSavgol(self, data, alpha):
+        from scipy.signal import savgol_filter
+        
+        # Ensure window length is appropriate for the data size
+        data_length = len(data)
+        if data_length < 5:
+            # If data is too small, fall back to EMA
+            return self._smoothEMA(data, alpha)
+        
+        # Calculate window length with proper bounds
+        max_window = min(data_length - 1, data_length // 3)  # Use at most 1/3 of data length
+        window_length = max(3, min(int(alpha * 20) + 3, max_window))  # Reduced multiplier from 50 to 20
+        
+        # Ensure odd window length
+        if window_length % 2 == 0:
+            window_length += 1
+            
+        # Final safety check
+        if window_length >= data_length:
+            window_length = data_length - 2 if data_length > 2 else 3
+            if window_length % 2 == 0:
+                window_length -= 1
+        
+        poly_order = min(3, window_length - 1)
+        
+        try:
+            # For multidimensional data, process each axis independently
+            if data.ndim > 1:
+                smoothed_data = np.zeros_like(data)
+                for axis in range(data.shape[1]):
+                    axis_data = data[:, axis]
+                    smoothed_data[:, axis] = savgol_filter(axis_data, window_length, poly_order)
+                return smoothed_data
+            else:
+                return savgol_filter(data, window_length, poly_order)
+        except ValueError as e:
+            # Debug: Print more detailed error info
+            print(f"Savgol filter failed:")
+            print(f"  Data length: {data_length}")
+            print(f"  Data shape: {data.shape}")
+            print(f"  Window length: {window_length}")
+            print(f"  Poly order: {poly_order}")
+            print(f"  Alpha: {alpha}")
+            print(f"  Error: {e}")
+            print(f"  Using EMA fallback")
+            return self._smoothEMA(data, alpha)
+    
+    # * Gaussian filter smoothing on array of data
+    def _smoothGaussian(self, data, alpha):
+        from scipy.ndimage import gaussian_filter1d
+        sigma = alpha * 5
+        return gaussian_filter1d(data, sigma)
+    
+    # * Median filter followed by EMA smoothing on array of data
+    def _smoothMedian(self, data, alpha):
+        from scipy.signal import medfilt
+        kernel_size = max(3, int(alpha * 20) + 1)
+        if kernel_size % 2 == 0:
+            kernel_size += 1
+        median_filtered = medfilt(data, kernel_size)
+        
+        # Apply EMA to median filtered data
+        smoothed = np.zeros_like(median_filtered)
+        ema_alpha = 0.1
+        smoothed[0] = median_filtered[0]
+        for t in range(1, len(median_filtered)):
+            smoothed[t] = ema_alpha * median_filtered[t] + (1 - ema_alpha) * smoothed[t-1]
+        return smoothed
+
+# endregion
+
+# region PARAMETER TUNING FUNCTIONS
+    # --------------------------------------------------------
+    # -------------- PARAMETER TUNING FUNCTIONS --------------
+    # --------------------------------------------------------
+
+    # * Calibrate raw motion data with interactive smoothing parameter tuning; set parameters for class
+    def calibrateRawMotionData(self, filename):
+        samples, times, sample_rate, acc_data, gyro_data, mag_data = self._readPalmMotionData(filename)
+
+        def apply_smoothing_to_sensor_data(data, alpha, method='ema', window_size=5):
+            """
+            Apply different smoothing methods to multi-axis sensor data
+            
+            Args:
+                data: numpy array of shape (n_samples, 3) for X, Y, Z axes
+                alpha: smoothing parameter (interpretation depends on method)
+                method: smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
+                window_size: window size for applicable methods
+                
+            Returns:
+                smoothed_data: numpy array of same shape as input
+            """
+            smoothed_data = np.zeros_like(data)
+            
+            # Apply smoothing to each axis independently
+            for axis in range(3):  # X, Y, Z axes
+                axis_data = data[:, axis]
+                
+                if method == 'ema':
+                    # Exponential Moving Average
+                    smoothed_data[0, axis] = axis_data[0]
+                    for t in range(1, len(axis_data)):
+                        smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+                        
+                elif method == 'kalman':
+                    # Simple 1D Kalman filter
+                    Q = (1 - alpha) * 0.1  # Process noise
+                    R = alpha * 0.1         # Measurement noise
+                    
+                    x = axis_data[0]  # Initial state
+                    P = 1.0           # Initial error covariance
+                    
+                    smoothed_data[0, axis] = x
+                    
+                    for t in range(1, len(axis_data)):
+                        # Predict
+                        P = P + Q
+                        
+                        # Update
+                        K = P / (P + R)  # Kalman gain
+                        x = x + K * (axis_data[t] - x)
+                        P = (1 - K) * P
+                        
+                        smoothed_data[t, axis] = x
+                        
+                elif method == 'savgol':
+                    # Savitzky-Golay filter
+                    try:
+                        window_length = max(3, min(int(alpha * 50) + 1, len(axis_data) // 2))
+                        if window_length % 2 == 0:
+                            window_length += 1
+                        # Ensure window length is valid
+                        if window_length >= len(axis_data):
+                            window_length = len(axis_data) - 1
+                            if window_length % 2 == 0:
+                                window_length -= 1
+                        window_length = max(3, window_length)
+                        poly_order = min(3, window_length - 1)
+                        smoothed_data[:, axis] = savgol_filter(axis_data, window_length, poly_order)
+                    except Exception as e:
+                        print(f"Savgol filter error: {e}, using EMA fallback")
+                        # Fallback to EMA
+                        smoothed_data[0, axis] = axis_data[0]
+                        for t in range(1, len(axis_data)):
+                            smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+                    
+                elif method == 'gaussian':
+                    # Gaussian filter
+                    sigma = alpha * 5  # Convert alpha to sigma
+                    smoothed_data[:, axis] = ndimage.gaussian_filter1d(axis_data, sigma)
+                    
+                elif method == 'median':
+                    # Median filter followed by EMA
+                    try:
+                        kernel_size = max(3, int(alpha * 20) + 1)
+                        if kernel_size % 2 == 0:
+                            kernel_size += 1
+                        # Ensure kernel size is valid
+                        kernel_size = min(kernel_size, len(axis_data))
+                        if kernel_size % 2 == 0:
+                            kernel_size -= 1
+                        kernel_size = max(3, kernel_size)
+                        
+                        median_filtered = medfilt(axis_data, kernel_size)
+                        
+                        # Apply EMA to median filtered data
+                        ema_alpha = 0.1
+                        smoothed_data[0, axis] = median_filtered[0]
+                        for t in range(1, len(median_filtered)):
+                            smoothed_data[t, axis] = ema_alpha * median_filtered[t] + (1 - ema_alpha) * smoothed_data[t-1, axis]
+                    except Exception as e:
+                        print(f"Median filter error: {e}, using EMA fallback")
+                        # Fallback to EMA
+                        smoothed_data[0, axis] = axis_data[0]
+                        for t in range(1, len(axis_data)):
+                            smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+                
+                else:
+                    # Default to EMA if method not recognized
+                    smoothed_data[0, axis] = axis_data[0]
+                    for t in range(1, len(axis_data)):
+                        smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+                        
+            return smoothed_data
+        
+        # Create interactive plot
+        print("Creating interactive plot...")
+        
+        fig, axes = plt.subplots(3, 3, figsize=(18, 12))
+        
+        # Initial smoothing parameters
+        initial_acc_alpha = 0.1
+        initial_gyro_alpha = 0.1
+        initial_mag_alpha = 0.1
+        initial_method = 'ema'
+        
+        # Apply initial smoothing
+        acc_smoothed = apply_smoothing_to_sensor_data(acc_data, initial_acc_alpha, initial_method)
+        gyro_smoothed = apply_smoothing_to_sensor_data(gyro_data, initial_gyro_alpha, initial_method)
+        mag_smoothed = apply_smoothing_to_sensor_data(mag_data, initial_mag_alpha, initial_method)
+        
+        # Create plot lines for raw and smoothed data
+        plot_lines_raw = []
+        plot_lines_smooth = []
+        
+        # Sensor data organization: columns=sensors, rows=axes
+        sensor_data = [acc_data, gyro_data, mag_data]
+        sensor_smoothed = [acc_smoothed, gyro_smoothed, mag_smoothed]
+        sensor_names = ['Accelerometer', 'Gyroscope', 'Magnetometer']
+        sensor_units = ['Acceleration (g)', 'Angular Velocity (deg/s)', 'Magnetic Field (µT)']
+        axis_names = ['X', 'Y', 'Z']
+        colors = ['red', 'green', 'blue']
+        
+        for col in range(3):  # Sensor type (columns)
+            for row in range(3):  # Axis (rows)
+                ax = axes[row, col]
+                
+                # Plot raw data with much lower alpha (fainter)
+                line_raw, = ax.plot(times, sensor_data[col][:, row], 
+                                  color=colors[row], linewidth=1, alpha=0.15, 
+                                  label=f'Raw {axis_names[row]}')
+                
+                # Plot smoothed data
+                line_smooth, = ax.plot(times, sensor_smoothed[col][:, row], 
+                                     color=colors[row], linewidth=2, 
+                                     label=f'Smoothed {axis_names[row]}')
+                
+                plot_lines_raw.append(line_raw)
+                plot_lines_smooth.append(line_smooth)
+                
+                ax.set_title(f'{sensor_names[col]} {axis_names[row]}')
+                ax.set_xlabel('Time (s)')
+                ax.set_ylabel(sensor_units[col])
+                ax.grid(True, alpha=0.3)
+                ax.legend()
+        
+        plt.tight_layout()
+        
+        # Add controls - make room for sliders and controls
+        plt.subplots_adjust(bottom=0.25)
+        
+        # Accelerometer controls
+        ax_acc_slider = plt.axes([0.1, 0.15, 0.25, 0.03])
+        acc_slider = Slider(ax_acc_slider, 'Acc Alpha', 0.01, 1.0, valinit=initial_acc_alpha, valstep=0.01)
+        
+        # Gyroscope controls  
+        ax_gyro_slider = plt.axes([0.4, 0.15, 0.25, 0.03])
+        gyro_slider = Slider(ax_gyro_slider, 'Gyro Alpha', 0.01, 1.0, valinit=initial_gyro_alpha, valstep=0.01)
+        
+        # Magnetometer controls
+        ax_mag_slider = plt.axes([0.7, 0.15, 0.25, 0.03])
+        mag_slider = Slider(ax_mag_slider, 'Mag Alpha', 0.01, 1.0, valinit=initial_mag_alpha, valstep=0.01)
+        
+        # Smoothing method selection
+        ax_method_radio = plt.axes([0.1, 0.02, 0.6, 0.08])
+        smoothing_methods = ['ema', 'kalman', 'savgol', 'gaussian', 'median']
+        method_radio = RadioButtons(ax_method_radio, smoothing_methods, active=0)
+        
+        # Apply Settings button
+        ax_apply_button = plt.axes([0.75, 0.05, 0.2, 0.04])
+        apply_button = Button(ax_apply_button, 'Apply Settings')
+        
+        # Track current method
+        current_method_state = {'method': 'ema'}
+        
+        def update_plots(val=None):
+            """Update all plots with new smoothing parameters"""
+            current_method = current_method_state['method']
+            
+            # Get current slider values
+            acc_alpha = acc_slider.val
+            gyro_alpha = gyro_slider.val
+            mag_alpha = mag_slider.val
+            
+            try:
+                # Apply smoothing with current parameters
+                acc_smooth_new = apply_smoothing_to_sensor_data(acc_data, acc_alpha, current_method)
+                gyro_smooth_new = apply_smoothing_to_sensor_data(gyro_data, gyro_alpha, current_method)
+                mag_smooth_new = apply_smoothing_to_sensor_data(mag_data, mag_alpha, current_method)
+                
+                # Update plot data
+                sensor_smooth_new = [acc_smooth_new, gyro_smooth_new, mag_smooth_new]
+                
+                line_idx = 0
+                for col in range(3):  # Sensor type (columns)
+                    for row in range(3):  # Axis (rows)
+                        # Update smoothed line
+                        plot_lines_smooth[line_idx].set_ydata(sensor_smooth_new[col][:, row])
+                        line_idx += 1
+                
+                # Redraw
+                fig.canvas.draw_idle()
+            except Exception as e:
+                print(f"Error updating plots: {e}")
+        
+        def method_changed(label):
+            """Handle smoothing method change"""
+            current_method_state['method'] = label
+            update_plots()
+        
+        def apply_settings(event):
+            """Save current smoothing settings to Hand instance variables"""
+            # Get current values from sliders and method selection
+            self.accelAlpha = acc_slider.val
+            self.gyroAlpha = gyro_slider.val
+            self.magAlpha = mag_slider.val
+            self.rawSmoothingMethod = current_method_state['method']
+            
+            print(f"\n=== RAW SENSOR SMOOTHING SETTINGS APPLIED ===")
+            print(f"Accelerometer Alpha: {self.accelAlpha:.3f}")
+            print(f"Gyroscope Alpha: {self.gyroAlpha:.3f}")
+            print(f"Magnetometer Alpha: {self.magAlpha:.3f}")
+            print(f"Smoothing Method: {self.rawSmoothingMethod}")
+            print("Settings saved to Hand instance variables.")
+            
+            # Update button color to indicate settings were applied
+            ax_apply_button.set_facecolor('lightgreen')
+            fig.canvas.draw()
+            
+            # Close the plot after a short delay to show the green button
+            import threading
+            def close_plot():
+                import time
+                time.sleep(0.5)  # Brief delay to show the green button
+                plt.close(fig)
+
+            threading.Thread(target=close_plot, daemon=True).start()
+        
+        # Connect callbacks
+        acc_slider.on_changed(update_plots)
+        gyro_slider.on_changed(update_plots)
+        mag_slider.on_changed(update_plots)
+        method_radio.on_clicked(method_changed)
+        apply_button.on_clicked(apply_settings)
+        
+        # Add instructions
+        fig.suptitle(f'Interactive Raw Sensor Data Analysis - {filename}\n'
+                    f'Duration: {times[-1]:.2f}s, Sample Rate: {sample_rate:.1f}Hz\n'
+                    f'Use sliders to adjust smoothing. Select method below. Click "Apply Settings" to save.',
+                    fontsize=14, y=0.95)
+        
+        print("Interactive plot ready!")
+        print("- Adjust Alpha sliders to change smoothing strength for each sensor type")
+        print("- Select different smoothing methods using radio buttons")
+        print("- Click 'Apply Settings' to save current parameters to Hand instance")
+        print("- Red=X axis, Green=Y axis, Blue=Z axis")
+        print("- Raw data is shown with thin transparent lines")
+        print("- Smoothed data is shown with thick solid lines")
+        
+        plt.show()
+
+    # * Read data from CSV and perform quaternion calibration for Hand
+    def _calibrateFromCSV(self, filename):
+        flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes = self._readCalibrationData(filename)
+        # hand.calibrate(splaySamples, splayTimes, fistSamples, fistTimes, rollSamples, rollTimes, flexSamples, flexTimes, moveSamples, moveTimes)
+        self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+    
+    # * Plot motion quaternion data from CSV and interactively tune beta and alpha
+    def live_beta_tuning_analysis(self, csv_filename):
+        samples, times, sample_rate, palm_accels, palm_gyros, palm_mags = self._readPalmMotionData(csv_filename)
         
         # Define beta values to test
         beta_values = np.arange(0.01, 0.91, 0.01)
@@ -1806,7 +2342,7 @@ class Hand:
             # Process all samples with this beta value
             self.betaTestQuaternions = []
 
-            self._calibrateFromCSV("hand_calibration.csv")  # Ensure calibration is set before processing
+            self._calibrateFromCSV(r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\palm_calibration.csv")  # Ensure calibration is set before processing
             self._processSamples(samples, times)
             self.betaTestQuaternions = np.array(self.betaTestQuaternions)
             
@@ -1844,40 +2380,6 @@ class Hand:
             }
         
         print(f"\nCompleted processing {len(beta_values)} beta values")
-        
-        # Save all beta results to enhanced CSV file
-        output_filename = csv_filename.replace('.csv', '_beta_analysis.csv')
-        
-        print(f"Saving beta analysis results to {output_filename}")
-        
-        with open(output_filename, 'w', newline='') as csvfile:
-            writer = csv.writer(csvfile)
-            
-            # Create extended header
-            header = ['Time', 'Palm_Acc_X', 'Palm_Acc_Y', 'Palm_Acc_Z', 
-                     'Palm_Gyr_X', 'Palm_Gyr_Y', 'Palm_Gyr_Z',
-                     'Palm_Mag_X', 'Palm_Mag_Y', 'Palm_Mag_Z']
-            
-            # Add quaternion columns for each beta value
-            for beta in beta_values:
-                beta_str = f"{beta:.2f}"
-                header.extend([f'Beta{beta_str}_Calib_Quat_X', f'Beta{beta_str}_Calib_Quat_Y', 
-                              f'Beta{beta_str}_Calib_Quat_Z', f'Beta{beta_str}_Calib_Quat_W'])
-            
-            writer.writerow(header)
-            
-            # Write data rows
-            for i in range(len(times)):
-                row = [times[i]] + palm_accels[i].tolist() + palm_gyros[i].tolist() + palm_mags[i].tolist()
-                
-                # Add calibrated quaternions for each beta (already calibrated in beta_results)
-                for beta in beta_values:
-                    calib_quat = beta_results[beta]['quaternions'][i]
-                    row.extend(calib_quat.tolist())
-                
-                writer.writerow(row)
-        
-        print(f"Beta analysis data saved to {output_filename}")
         
         # Calculate accelerometer-based orientation for comparison
         accel_eulers = np.zeros((len(times), 3))
@@ -1922,6 +2424,7 @@ class Hand:
             axes[i].set_title(f'Quaternion {euler_labels[i]} vs {accel_labels[i]} (Beta={initial_beta:.2f})')
             axes[i].set_xlabel('Time (s)')
             axes[i].set_ylabel('Angle (degrees)')
+            axes[i].set_ylim(-200, 200)  # Fixed y-axis limits
             axes[i].grid(True, alpha=0.3)
             axes[i].legend()
             plot_lines.append(line)
@@ -2051,12 +2554,8 @@ class Hand:
                 plot_lines[i].set_ydata(smoothed_data[:, i])
                 axes[i].set_title(f'Quaternion {euler_labels[i]} vs {accel_labels[i]}\n(Beta={selected_beta:.2f}, Alpha={alpha:.2f}, Method={method})')
                 
-                # Update y-limits to fit data including accelerometer data
-                combined_data = np.concatenate([smoothed_data[:, i], accel_eulers[:, i]])
-                y_min, y_max = np.min(combined_data), np.max(combined_data)
-                y_range = y_max - y_min
-                if y_range > 0:
-                    axes[i].set_ylim(y_min - 0.1*y_range, y_max + 0.1*y_range)
+                # Keep fixed y-limits from -200 to 200 degrees
+                axes[i].set_ylim(-200, 200)
             
             fig.canvas.draw()
         
@@ -2068,9 +2567,8 @@ class Hand:
                      fontsize=14, fontweight='bold', y=0.98)
         
         plt.show()
-        
-        return output_filename, beta_results
 
+    # * Plot motion quaternion data from CSV using current beta, alpha, and smoothing settings
     def set_beta_data_analysis(self, csv_filename):
         """
         Fixed-parameter data analysis tool using pre-configured beta, alpha, and smoothing settings.
@@ -2085,7 +2583,7 @@ class Hand:
         from scipy.spatial.transform import Rotation as R
         
         print(f"Starting set beta data analysis for {csv_filename}")
-        print(f"Using settings: Beta={self.madgBeta:.3f}, Alpha={self.smoothAlpha:.3f}, Method='{self.smoothingFunction}'")
+        print(f"Using settings: Beta={self.madgBeta:.3f}, Alpha={self.quatAlpha:.3f}, Method='{self.quatSmoothingMethod}'")
         
         # Read sensor data from CSV
         times = []
@@ -2134,9 +2632,9 @@ class Hand:
             print("Using existing calibration data")
         else:
             print("Loading calibration from CSV...")
-            self._calibrateFromCSV("hand_calibration.csv")
+            self._calibrateFromCSV("palm_calibration.csv")
         
-        # Process all samples with current beta value
+        # Process all samples with current beta value and smoothing settings
         self._processSamples(samples, times)
         self.betaTestQuaternions = np.array(self.betaTestQuaternions)
         
@@ -2159,7 +2657,7 @@ class Hand:
             calib_euler_angles = euler_angles.copy()
         
         # Apply live smoothing using current class settings
-        print(f"Applying {self.smoothingFunction} smoothing with alpha={self.smoothAlpha:.3f}")
+        print(f"Applying {self.quatSmoothingMethod} smoothing with alpha={self.quatAlpha:.3f}")
         
         # Reset live smoothing state for clean processing
         self.reset_live_smoothing()
@@ -2208,7 +2706,7 @@ class Hand:
             axes[i].plot(times, accel_eulers[:, i], color=colors[i], 
                           linestyle='--', linewidth=1, alpha=0.6, label=accel_labels[i])
             
-            axes[i].set_title(f'{euler_labels[i]} vs {accel_labels[i]}\n(β={current_beta:.3f}, α={self.smoothAlpha:.3f}, {self.smoothingFunction})')
+            axes[i].set_title(f'{euler_labels[i]} vs {accel_labels[i]}\n(β={current_beta:.3f}, α={self.quatAlpha:.3f}, {self.quatSmoothingMethod})')
             axes[i].set_xlabel('Time (s)')
             axes[i].set_ylabel('Angle (degrees)')
             axes[i].grid(True, alpha=0.3)
@@ -2233,12 +2731,12 @@ class Hand:
                         fontsize=9)
         
         plt.tight_layout()
-        plt.suptitle(f'Set Beta Data Analysis - {self.smoothingFunction.upper()} Smoothing\nFile: {csv_filename}', 
+        plt.suptitle(f'Set Beta Data Analysis - {self.quatSmoothingMethod.upper()} Smoothing\nFile: {csv_filename}', 
                      fontsize=14, fontweight='bold', y=0.98)
         plt.subplots_adjust(top=0.90)
         
         # Save plot
-        plot_filename = csv_filename.replace('.csv', f'_set_beta_analysis_{self.smoothingFunction}.png')
+        plot_filename = csv_filename.replace('.csv', f'_set_beta_analysis_{self.quatSmoothingMethod}.png')
         plt.savefig(plot_filename, dpi=300, bbox_inches='tight')
         print(f"Analysis plot saved as: {plot_filename}")
         
@@ -2251,8 +2749,8 @@ class Hand:
         print(f"Samples: {len(times)}")
         print(f"Sample rate: {sample_rate:.1f} Hz")
         print(f"Beta: {current_beta:.3f}")
-        print(f"Alpha: {self.smoothAlpha:.3f}")  
-        print(f"Smoothing: {self.smoothingFunction}")
+        print(f"Alpha: {self.quatAlpha:.3f}")  
+        print(f"Smoothing: {self.quatSmoothingMethod}")
         
         print(f"\n=== EULER ANGLE STATISTICS ===")
         for i, label in enumerate(euler_labels):
@@ -2267,15 +2765,14 @@ class Hand:
             'accel_angles': accel_eulers,
             'settings': {
                 'beta': current_beta,
-                'alpha': self.smoothAlpha,
-                'method': self.smoothingFunction
+                'alpha': self.quatAlpha,
+                'method': self.quatSmoothingMethod
             },
             'plot_filename': plot_filename
         }
 
-    def calibration_beta_tuning_analysis(self, flatSamples, flatTimes,
-                                         rightSamples, rightTimes, leftSamples, leftTimes,
-                                         upsideDownSamples, upsideDownTimes):
+    # * Plot calibration quaternion data from CSV and interactively tune beta and alpha
+    def calibrationBetaTuningCSV(self, filename, snip=500):
         """
         Interactive beta tuning analysis tool for calibration data.
         Cycles through beta values from 0.01 to 0.91 in steps of 0.01,
@@ -2295,7 +2792,13 @@ class Hand:
         import csv
         
         print("Starting calibration beta tuning analysis...")
+        # Read calibration data from CSV
+        flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes = self._readCalibrationData(filename)    
         
+        # > Smooth the calibration data based on set parameters
+        self._smoothCalibrationData(flatSamples[:snip], rightSamples[:snip], leftSamples[:snip], upsideDownSamples[:snip])
+        
+        # > Test beta values on smoothed data to see quaternion stability
         # Define beta values to test
         beta_values = np.arange(0.01, 0.91, 0.01)
         
@@ -2359,40 +2862,6 @@ class Hand:
             }
         
         print(f"\nCompleted processing {len(beta_values)} beta values")
-        
-        # Save calibration beta results to CSV
-        output_filename = 'calibration_beta_analysis.csv'
-        
-        print(f"Saving calibration beta analysis results to {output_filename}")
-        
-        with open(output_filename, 'w', newline='') as csvfile:
-            writer = csv.writer(csvfile)
-            
-            # Create header
-            header = ['Position', 'Time', 'Sample_Index']
-            
-            # Add Euler angle columns for each beta value
-            for beta in beta_values:
-                beta_str = f"{beta:.2f}"
-                header.extend([f'Beta{beta_str}_Yaw', f'Beta{beta_str}_Pitch', f'Beta{beta_str}_Roll'])
-            
-            writer.writerow(header)
-            
-            # Write data rows using the final beta's data structure
-            final_times = beta_results[beta_values[-1]]['times']
-            final_labels = beta_results[beta_values[-1]]['position_labels']
-            
-            for i in range(len(final_times)):
-                row = [final_labels[i], final_times[i], i]
-                
-                # Add Euler angles for each beta
-                for beta in beta_values:
-                    euler_data = beta_results[beta]['euler_angles'][i]
-                    row.extend(euler_data.tolist())
-                
-                writer.writerow(row)
-        
-        print(f"Calibration beta analysis data saved to {output_filename}")
         
         # Create interactive plot
         print("Creating interactive calibration analysis plot...")
@@ -2495,13 +2964,13 @@ class Hand:
         def apply_settings(event):
             """Apply current slider values and method selection to class variables"""
             self.madgBeta = beta_slider.val
-            self.smoothAlpha = alpha_slider.val  
-            self.smoothingFunction = method_radio.value_selected
+            self.quatAlpha = alpha_slider.val  
+            self.quatSmoothingMethod = method_radio.value_selected
             
             print(f"\n=== SETTINGS APPLIED ===")
             print(f"Beta: {self.madgBeta:.3f}")
-            print(f"Alpha: {self.smoothAlpha:.3f}")
-            print(f"Smoothing Method: {self.smoothingFunction}")
+            print(f"Alpha: {self.quatAlpha:.3f}")
+            print(f"Smoothing Method: {self.quatSmoothingMethod}")
             print("Settings have been saved to Hand class variables")
             
             # Update button color to indicate settings were applied
@@ -2648,7 +3117,343 @@ class Hand:
                      fontsize=16, fontweight='bold', y=0.98)
         
         plt.show()
-        
-        return output_filename, beta_results
 
+    def calibrationBetaTuningLive(self, flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes):
+        """
+        Interactive beta tuning analysis tool for calibration data.
+        Cycles through beta values from 0.01 to 0.91 in steps of 0.01,
+        processes calibration sensor data with each beta value,
+        and provides interactive plotting to compare stability across positions.
+        
+        Args:
+            flatSamples, flatTimes: Flat position calibration data
+            rightSamples, rightTimes: Right tilt calibration data  
+            leftSamples, leftTimes: Left tilt calibration data
+            upsideDownSamples, upsideDownTimes: Upside down calibration data
+        """
+        
+        print("Starting calibration beta tuning analysis...")
+        # Read calibration data from CSV
+        # > Smooth the calibration data based on set parameters
+        self._smoothCalibrationData(flatSamples, rightSamples, leftSamples, upsideDownSamples)
+        
+        # > Test beta values on smoothed data to see quaternion stability
+        # Define beta values to test
+        beta_values = np.arange(0.01, 0.91, 0.01)
+        
+        # Dictionary to store results for each beta
+        beta_results = {}
+        
+        print("Processing calibration data with different beta values...")
+        
+        for i, beta in enumerate(beta_values):
+            print(f"\rProcessing beta {beta:.2f} ({i+1}/{len(beta_values)})", end='', flush=True)
+            self.madgBeta = beta
+            
+            # Process each position separately with filter resets between them
+            
+            # === FLAT POSITION ===
+            self._reset_filters()
+            self._processSamples(flatSamples, flatTimes)
+            flat_quaternions = np.array(self.betaTestQuaternions)
+
+            # === RIGHT POSITION ===
+            self._reset_filters()
+            self._processSamples(rightSamples, rightTimes)
+            right_quaternions = np.array(self.betaTestQuaternions)
+
+            # === LEFT POSITION ===
+            self._reset_filters()
+            self._processSamples(leftSamples, leftTimes)
+            left_quaternions = np.array(self.betaTestQuaternions)
+
+            # === UPSIDE DOWN POSITION ===
+            self._reset_filters()
+            self._processSamples(upsideDownSamples, upsideDownTimes)
+            upside_quaternions = np.array(self.betaTestQuaternions)
+            
+            # Combine all quaternions with position tracking
+            quaternions = np.vstack([flat_quaternions, right_quaternions, left_quaternions, upside_quaternions])
+            
+            # Create position labels and times arrays
+            position_labels = (['flat'] * len(flat_quaternions) + 
+                             ['right'] * len(right_quaternions) + 
+                             ['left'] * len(left_quaternions) + 
+                             ['upside_down'] * len(upside_quaternions))
+            
+            all_times = np.concatenate([flatTimes, rightTimes, leftTimes, upsideDownTimes])
+            
+            # Convert to Euler angles
+            rotations = R.from_quat(quaternions)
+            euler_angles = rotations.as_euler('YZX', degrees=True)
+            
+            # Store both smoothed and unsmoothed versions
+            euler_angles_unsmoothed = euler_angles.copy()
+            self._smooth_euler_angles(euler_angles)
+
+            # Store results
+            beta_results[beta] = {
+                'quaternions': quaternions,
+                'euler_angles': euler_angles,
+                'euler_angles_unsmoothed': euler_angles_unsmoothed,
+                'position_labels': position_labels,
+                'times': all_times
+            }
+        
+        print(f"\nCompleted processing {len(beta_values)} beta values")
+        
+        # Create interactive plot
+        print("Creating interactive calibration analysis plot...")
+        
+        fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+        axes = axes.flatten()
+        
+        # Initial beta value
+        initial_beta = 0.35
+        initial_idx = np.argmin(np.abs(beta_values - initial_beta))
+        
+        # Plot setup
+        euler_labels = ['Yaw (Z)', 'Pitch (Y)', 'Roll (X)']
+        colors = ['red', 'green', 'blue']
+        position_colors = {'flat': 'blue', 'right': 'red', 'left': 'green', 'upside_down': 'orange'}
+        
+        # Create plot lines for each position and angle
+        plot_data = {}
+        
+        # Calculate position indices for splitting data (using the last beta's position_labels)
+        final_position_labels = beta_results[beta_values[-1]]['position_labels']
+        flat_indices = [i for i, label in enumerate(final_position_labels) if label == 'flat']
+        right_indices = [i for i, label in enumerate(final_position_labels) if label == 'right']
+        left_indices = [i for i, label in enumerate(final_position_labels) if label == 'left']
+        upside_indices = [i for i, label in enumerate(final_position_labels) if label == 'upside_down']
+        
+        position_indices = {
+            'flat': flat_indices,
+            'right': right_indices, 
+            'left': left_indices,
+            'upside_down': upside_indices
+        }
+        
+        # Plot 1: Euler angles over time for all positions
+        for pos_name, indices in position_indices.items():
+            if len(indices) > 0:
+                pos_times = beta_results[beta_values[initial_idx]]['times'][indices]
+                pos_eulers = beta_results[beta_values[initial_idx]]['euler_angles'][indices]
+                
+                for i in range(3):
+                    axes[i].plot(pos_times, pos_eulers[:, i], 
+                               color=position_colors[pos_name], linewidth=2, 
+                               label=f'{pos_name.title()} {euler_labels[i]}', alpha=0.8)
+                    axes[i].set_title(f'Calibration Positions - {euler_labels[i]} (Beta={initial_beta:.2f})')
+                    axes[i].set_xlabel('Time (s)')
+                    axes[i].set_ylabel('Angle (degrees)')
+                    axes[i].grid(True, alpha=0.3)
+                    axes[i].legend()
+        
+        # Plot 4: Standard deviation across positions for current beta
+        position_names = list(position_indices.keys())
+        std_data = []
+        
+        for pos_name, indices in position_indices.items():
+            if len(indices) > 0:
+                pos_eulers = beta_results[beta_values[initial_idx]]['euler_angles'][indices]
+                pos_std = np.std(pos_eulers, axis=0)  # Std for each Euler angle
+                std_data.append(pos_std)
+        
+        std_data = np.array(std_data)
+        
+        x_pos = np.arange(len(position_names))
+        width = 0.25
+        
+        for i in range(3):
+            axes[3].bar(x_pos + i*width, std_data[:, i], width, 
+                       label=f'{euler_labels[i]} Std Dev', color=colors[i], alpha=0.7)
+        
+        axes[3].set_title(f'Position Stability Comparison (Beta={initial_beta:.2f})')
+        axes[3].set_xlabel('Calibration Position')
+        axes[3].set_ylabel('Standard Deviation (degrees)')
+        axes[3].set_xticks(x_pos + width)
+        axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+        axes[3].legend()
+        axes[3].grid(True, alpha=0.3)
+        
+        plt.tight_layout()
+        
+        # Add controls - make more room for button
+        plt.subplots_adjust(bottom=0.3)
+        ax_beta_slider = plt.axes([0.1, 0.17, 0.8, 0.03])
+        ax_alpha_slider = plt.axes([0.1, 0.12, 0.8, 0.03])
+        ax_method_dropdown = plt.axes([0.1, 0.06, 0.2, 0.04])
+        ax_apply_button = plt.axes([0.4, 0.01, 0.2, 0.04])
+        
+        # Beta slider
+        beta_slider = Slider(ax_beta_slider, 'Beta', 0.01, 0.91, valinit=initial_beta, valstep=0.01)
+        
+        # Alpha slider for smoothing
+        initial_alpha = 0.1
+        alpha_slider = Slider(ax_alpha_slider, 'Alpha (Smoothing)', 0.01, 1.0, valinit=initial_alpha, valstep=0.01)
+        
+        # Smoothing method dropdown
+        smoothing_methods = ['ema', 'kalman', 'savgol', 'gaussian', 'median']
+        method_radio = RadioButtons(ax_method_dropdown, smoothing_methods, active=0)
+        
+        # Apply settings button
+        apply_button = Button(ax_apply_button, 'Apply Settings')
+        
+        def apply_settings(event):
+            """Apply current slider values and method selection to class variables"""
+            self.madgBeta = beta_slider.val
+            self.quatAlpha = alpha_slider.val  
+            self.quatSmoothingMethod = method_radio.value_selected
+            
+            print(f"\n=== SETTINGS APPLIED ===")
+            print(f"Beta: {self.madgBeta:.3f}")
+            print(f"Alpha: {self.quatAlpha:.3f}")
+            print(f"Smoothing Method: {self.quatSmoothingMethod}")
+            print("Settings have been saved to Hand class variables")
+            
+            # Update button color to indicate settings were applied
+            ax_apply_button.set_facecolor('lightgreen')
+            fig.canvas.draw()
+            
+            # Close the plot after a short delay to show the green button
+            import threading
+            def close_plot():
+                import time
+                time.sleep(0.5)  # Brief delay to show the green button
+                plt.close(fig)
+
+            threading.Thread(target=close_plot, daemon=True).start()
+            self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+        
+        apply_button.on_clicked(apply_settings)
+
+        def apply_custom_smoothing(euler_data, alpha, method='ema'):
+            """Apply different smoothing methods to Euler angle data"""
+            smoothed_data = np.zeros_like(euler_data)
+            
+            if method == 'ema':
+                smoothed_data[0] = euler_data[0]
+                for t in range(1, len(euler_data)):
+                    smoothed_data[t] = alpha * euler_data[t] + (1 - alpha) * smoothed_data[t-1]
+                    
+            elif method == 'kalman':
+                Q = (1 - alpha) * 0.1
+                R = alpha * 0.1
+                x_est = euler_data[0]
+                P_est = 1.0
+                smoothed_data[0] = x_est
+                
+                for t in range(1, len(euler_data)):
+                    x_pred = x_est
+                    P_pred = P_est + Q
+                    K = P_pred / (P_pred + R)
+                    x_est = x_pred + K * (euler_data[t] - x_pred)
+                    P_est = (1 - K) * P_pred
+                    smoothed_data[t] = x_est
+                    
+            elif method == 'savgol':
+                from scipy.signal import savgol_filter
+                window_length = max(5, int(len(euler_data) * alpha * 0.1))
+                if window_length % 2 == 0:
+                    window_length += 1
+                window_length = min(window_length, len(euler_data))
+                if window_length >= 3:
+                    smoothed_data = savgol_filter(euler_data, window_length, polyorder=2)
+                else:
+                    smoothed_data = euler_data.copy()
+                    
+            elif method == 'gaussian':
+                from scipy.ndimage import gaussian_filter1d
+                sigma = (1 - alpha) * 3
+                smoothed_data = gaussian_filter1d(euler_data, sigma=sigma)
+                
+            elif method == 'median':
+                from scipy.signal import medfilt
+                kernel_size = max(3, int((1 - alpha) * 9))
+                if kernel_size % 2 == 0:
+                    kernel_size += 1
+                median_filtered = medfilt(euler_data, kernel_size=kernel_size)
+                
+                smoothed_data[0] = median_filtered[0]
+                for t in range(1, len(median_filtered)):
+                    smoothed_data[t] = alpha * median_filtered[t] + (1 - alpha) * smoothed_data[t-1]
+            
+            return smoothed_data
+        
+        def update_plot(val=None):
+            beta = beta_slider.val
+            alpha = alpha_slider.val
+            method = method_radio.value_selected
+            beta_idx = np.argmin(np.abs(beta_values - beta))
+            selected_beta = beta_values[beta_idx]
+            
+            # Clear all plots
+            for ax in axes:
+                ax.clear()
+            
+            # Get unsmoothed data and apply custom smoothing
+            unsmoothed_data = beta_results[selected_beta]['euler_angles_unsmoothed']
+            
+            # Apply smoothing
+            smoothed_data = np.zeros_like(unsmoothed_data)
+            try:
+                for i in range(3):
+                    smoothed_data[:, i] = apply_custom_smoothing(unsmoothed_data[:, i], alpha, method)
+            except Exception as e:
+                print(f"Smoothing error with method {method}: {e}")
+                for i in range(3):
+                    smoothed_data[:, i] = apply_custom_smoothing(unsmoothed_data[:, i], alpha, 'ema')
+                method = 'ema (fallback)'
+            
+            # Replot Euler angles for each position
+            for pos_name, indices in position_indices.items():
+                if len(indices) > 0:
+                    pos_times = beta_results[selected_beta]['times'][indices]
+                    pos_eulers = smoothed_data[indices]
+                    
+                    for i in range(3):
+                        axes[i].plot(pos_times, pos_eulers[:, i], 
+                                   color=position_colors[pos_name], linewidth=2, 
+                                   label=f'{pos_name.title()}', alpha=0.8)
+                        axes[i].set_title(f'{euler_labels[i]} (Beta={selected_beta:.2f}, Alpha={alpha:.2f}, {method})')
+                        axes[i].set_xlabel('Time (s)')
+                        axes[i].set_ylabel('Angle (degrees)')
+                        axes[i].grid(True, alpha=0.3)
+                        axes[i].legend()
+            
+            # Update stability comparison
+            std_data = []
+            for pos_name, indices in position_indices.items():
+                if len(indices) > 0:
+                    pos_eulers = smoothed_data[indices]
+                    pos_std = np.std(pos_eulers, axis=0)
+                    std_data.append(pos_std)
+            
+            std_data = np.array(std_data)
+            x_pos = np.arange(len(position_names))
+            width = 0.25
+            
+            for i in range(3):
+                axes[3].bar(x_pos + i*width, std_data[:, i], width, 
+                           label=f'{euler_labels[i]}', color=colors[i], alpha=0.7)
+            
+            axes[3].set_title(f'Stability Comparison (Beta={selected_beta:.2f}, {method})')
+            axes[3].set_xlabel('Calibration Position')
+            axes[3].set_ylabel('Standard Deviation (degrees)')
+            axes[3].set_xticks(x_pos + width)
+            axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+            axes[3].legend()
+            axes[3].grid(True, alpha=0.3)
+            
+            fig.canvas.draw()
+        
+        beta_slider.on_changed(update_plot)
+        alpha_slider.on_changed(update_plot)
+        method_radio.on_clicked(update_plot)
+        
+        plt.suptitle('Interactive Calibration Beta Tuning Analysis', 
+                     fontsize=16, fontweight='bold', y=0.98)
+        
+        plt.show()
 # endregion
