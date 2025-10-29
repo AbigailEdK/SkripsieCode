@@ -864,7 +864,7 @@ async def main():
     # 'recordCalibAndMotion' = record to CSV only, 'recordAndPlotRaw' = record + plot raw sensor data
     # 'rawSensorAnalysis' = interactive analysis of recorded raw sensor data with smoothing controls
     # 'liveGraphAndCube' = cube + all sensor graphs, 'liveGraphs' = 9 sensor graphs only, 'liveCube' = cube only
-    mode = 'liveCube'  # Change this to any of the available modes
+    mode = 'liveSimulation'  # Change this to any of the available modes
     
     if mode == 'calibMotion': # Tune beta parameter with recorded motion data
         hand.live_beta_tuning_analysis(rawCalibrationFile)
@@ -1207,7 +1207,7 @@ async def main():
         # hand.set_beta_data_analysis(rawMotionFile)
         hand.live_beta_tuning_analysis(rawMotionFile)
 
-    else:
+    elif mode == 'liveSimulation': # Live control of robotic hand simulation
         p.connect(p.GUI) # Open simulation with GUI
         p.setAdditionalSearchPath(pybullet_data.getDataPath()) # To load other files from pybullet_data
 
@@ -1216,7 +1216,7 @@ async def main():
             return
         
         # 3. Run calibration
-        hand = await run_calibration(hand) # New data
+        hand = await run_calibration(hand, samplesToTake) # New data
 
         print("Ready for live data capture.")
         await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
@@ -1269,7 +1269,10 @@ async def main():
         finally:
             await disconnect_ble()
             p.disconnect()
-            
+
+    else:
+        print(f"Unknown mode: {mode}. Exiting.")
+        return   
 # -------------------------
 # Entry point
 # -------------------------

@@ -41,7 +41,7 @@ async def calibrate_position(prompt, command, num_samples):
     await send_command(command)
     return np.array(samples), np.array(timestamps)
 
-async def run_calibration(hand, recording=False, num_samples = 500):
+async def run_calibration(hand, num_samples, recording=False):
     """Run full splay, roll, flex, and fist calibration, and save to CSV."""
     global flatSamples, flatTimes
     global rightSamples, rightTimes

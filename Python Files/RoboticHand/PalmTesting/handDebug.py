@@ -86,7 +86,7 @@ class Hand:
         self.rawSmoothingMethod = 'ema'  # Raw sensor smoothing method
         
         # === LIVE SMOOTHING STATE ===
-        self._live_smoothing_initialized = False  # Will be set to True by _init_live_smoothing()
+        self._live_smoothing_initialized = False  # Will be set to True by _initLiveSmoothing()
 
         # === FILTERS ===
         self.madgwickPalm = Madgwick(beta=self.madgBeta, frequency=sample_rate)
@@ -156,13 +156,6 @@ class Hand:
         self.gyroAlpha = 0.93
 
         self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
-        # # === PRINT CALIBRATION DATA ===
-        # self.angles_right, self.angles_left, self.angles_upside_down = self._computeAngles()
-        # # self._printQuats()
-
-        # self.calibrationBetaTuningCSV(flatSamples, flatTimes,
-        #                                      rightSamples, rightTimes, leftSamples, leftTimes,
-        #                                      upsideDownSamples, upsideDownTimes)
 
     def setAnchors(self):
         # Set anchor points for the hand model based on calibrated positions
@@ -202,10 +195,6 @@ class Hand:
     def copyQuats(self, position_name):
         if position_name == "Flat":
             self.palmQuatFlat_WorldFrame = self.palmQuat_WorldFrame.copy()
-            
-            self.flatQuat_Calibrated = self.palmQuatFlat_WorldFrame.copy() 
-            self.flatQuat_Calibrated_RotObj = R.from_quat(self.flatQuat_Calibrated)
-            self.flatQuat_Calibrated_RotObj_inv = self.flatQuat_Calibrated_RotObj.inv()
         elif position_name == "Right":
             self.palmQuatRight_WorldFrame = self.palmQuat_WorldFrame.copy()
             self.palmQuatRight_CalibratedFrame = self._toCalibratedFrame(self.palmQuatRight_WorldFrame)
@@ -226,7 +215,7 @@ class Hand:
         print(f"Upside Down Palm Quaternion (World Frame): {np.round(self.palmQuatUpsideDown_WorldFrame, 4)}")
 
         print("=== CALIBRATION QUATERNIONS (CALIBRATED FRAME) ===")
-        print(f"Flat Palm Quaternion (Calibrated Frame): {np.round(self.flatQuat_Calibrated, 4)}")
+        print(f"Flat Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatFlat_WorldFrame, 4)}")
         print(f"Right Tilt Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatRight_CalibratedFrame, 4)}")
         print(f"Left Tilt Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatLeft_CalibratedFrame, 4)}")
         print(f"Upside Down Palm Quaternion (Calibrated Frame): {np.round(self.palmQuatUpsideDown_CalibratedFrame, 4)}")
@@ -280,7 +269,7 @@ class Hand:
             self.madgwickPalm.Dt = dt
 
             # > Run filters on this frame
-            self._process_packet(frame, runtype)
+            self._processFrame(frame, runtype)
     
     def _extract_accel(self, samples):
         """Extract average accelerometer data for palm and fingers from samples."""
@@ -288,7 +277,7 @@ class Hand:
         finger_accels = [[] for _ in range(5)]
 
         for frame in samples:
-            P, fingers = self._unwrap_packet(frame)
+            P, fingers = self._unwrapFrame(frame)
             palm_accels.append(P[:3])
             for i in range(5):
                 finger_accels[i].append(fingers[i][:3])
@@ -303,23 +292,23 @@ class Hand:
     # -------------------------------------------------------
     # * Update Madgwick filters with new sensor data.
         # | Unwraps incoming data packets and updates filters for palm and fingers.
-    def _process_packet(self, frame, runtype="Normal"):
+    def _processFrame(self, frame, runtype="Normal"):
         try:
-            P, fingers = self._unwrap_packet(frame)
+            P, fingers = self._unwrapFrame(frame)
             if np.any(np.isnan(P)) or np.all(P == 0):
                 if self.debug:
                     print("Invalid palm data")
                 return
 
             # self._smoothRawData(P, fingers)
-            self._update_madgwick(P, fingers)
+            self._updateMadgwick(P, fingers)
 
         except Exception as e:
             if self.debug:
-                print(f"Error processing packet: {e}")
+                print(f"Error processing frame: {e}")
 
     # * Split a single flattened data frame into palm and 5 finger arrays.
-    def _unwrap_packet(self, frame):
+    def _unwrapFrame(self, frame):
         """
         Split a single flattened data frame into palm and 5 finger arrays.
         frame = [ax, ay, az, gx, gy, gz, mx, my, mz, f1_ax, f1_ay, f1_az, f1_gx, f1_gy, f1_gz, ..., f5_gz]
@@ -340,8 +329,6 @@ class Hand:
         fingers = np.zeros((5, 6))
 
         return P, fingers
-
-    # def _smoothRawData(self, P, fingers):
         
 # endregion
 
@@ -350,8 +337,8 @@ class Hand:
     # ------------------ QUATERNION UPDATES ------------------
     # --------------------------------------------------------
     # * Convert quaternions from SciPy [x,y,z,w] to Madgwick [w,x,y,z] format.
-        # | For use in Madgwick filter updates.
-    def _scipy_to_madgwick(self):
+    # | For use in Madgwick filter updates.
+    def _scipyToMadgwick(self):
         """Convert quaternions from SciPy [x,y,z,w] to Madgwick [w,x,y,z] format."""
         self.palmQuat_WorldFrame = np.array([
             self.palmQuat_WorldFrame[3],  # w
@@ -364,8 +351,8 @@ class Hand:
         self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
 
     # * Convert quaternions from Madgwick [w,x,y,z] to SciPy [x,y,z,w] format.
-        # | For use in quaternion computations.
-    def _madgwick_to_scipy(self):
+    # | For use in quaternion computations.
+    def _madgwickToScipy(self):
         """Convert quaternions from Madgwick [w,x,y,z] to SciPy [x,y,z,w] format."""
         # Normalize and reorder palm quaternion
         self.palmQuat_WorldFrame = np.array([
@@ -378,26 +365,31 @@ class Hand:
         self.palmQuat_WorldFrame = self.palmQuat_WorldFrame / np.linalg.norm(self.palmQuat_WorldFrame)
 
     # * Update Madgwick filters with new sensor data and update all quaternions.
-    def _update_madgwick(self, palmRaw, fingersRaw=None):
+    def _updateMadgwick(self, palmRaw, fingersRaw=None):
         # > Convert to Madgwick format [w,x,y,z]
-        self._scipy_to_madgwick()
+        self._scipyToMadgwick()
 
         # > Update palm
         acc, gyr, mag = palmRaw[:3], palmRaw[3:6], palmRaw[6:9]
         self.palmQuat_WorldFrame = self.madgwickPalm.updateMARG(self.palmQuat_WorldFrame, gyr, acc, mag)
         
         # > Convert back to SciPy format [x,y,z,w]
-        self._madgwick_to_scipy()
+        self._madgwickToScipy()
 
-        self.correctAngles()
+        # > Correct quaternion sign flips for continuity
+        self._correctWorldFrameQuatSigns()
         
+        # > Store beta test quaternions before calibrated frame update
         self.betaTestQuaternions.append(self.palmQuat_WorldFrame.copy())
-        
-        # > Update all quaternions to be in calibrated frame
+
         if self.calibrated:
+            # > Update current palm quaternion to calibrated frame
             self._updatePalm()
 
-    def correctAngles(self):
+            # > Compute Euler angles from Madgwick quaternions
+            self._quatsToEulers()
+
+    def _correctWorldFrameQuatSigns(self):
         """
         Correct quaternion sign flips to ensure continuity.
         Quaternions q and -q represent the same rotation, but can cause
@@ -430,7 +422,7 @@ class Hand:
         self.palmQuat_WorldFrame = q
         self._prev_palm_quat = q.copy()
 
-    def _correct_calibrated_quaternion_continuity(self):
+    def _correctCalibratedFrameQuatSigns(self):
         """
         Apply sign flip correction to calibrated frame quaternions as well.
         This should be called after _toCalibratedFrame() transformation.
@@ -458,11 +450,13 @@ class Hand:
     # * Update current palm quaternion to calibrated frame.
     def _updatePalm(self):
         if self.calibrated:
+            # > Convert current palm quat to calibrated frame
             self.palmQuat_CalibratedFrame = self._toCalibratedFrame(self.palmQuat_WorldFrame)
             
-            # Apply sign correction to calibrated quaternions as well
-            self._correct_calibrated_quaternion_continuity()
+            # > Apply sign correction for continuity
+            self._correctCalibratedFrameQuatSigns()
             
+            # > Update rotation objects
             self.palmQuat_CalibratedFrame_RotObj = R.from_quat(self.palmQuat_CalibratedFrame) 
             self.palmQuat_CalibratedFrame_RotObj_inv = self.palmQuat_CalibratedFrame_RotObj.inv()
         else:
@@ -518,47 +512,36 @@ class Hand:
     # ------------------- EULER CONVERSION -------------------
     # --------------------------------------------------------
     # * Convert Madgwick quaternions to Euler angles with smoothing and deadband.
-    def _madg_to_euler(self):
+    def _quatsToEulers(self):
         eulers = [None] * 6
         try:
             # > Compute palm Euler angles
             eulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YZX', degrees=False) # YZX from URDF axis definitions - rot about Y, then Z, then X
 
             # > Apply smoothing and deadband
-            self._smooth_euler(eulers)
+            self._smoothEulers(eulers)
+            print(f"Palm Euler Angles (rad): {self.CurrentEulerAngles[0]}")
 
         except Exception as e:
             if self.debug:
                 print(f"Error computing Euler: {e}")
             self.euler = [np.zeros(3)] * 6
 
-        return self.euler
-
     # * Apply smoothing and deadband to Euler angles.
     # todo Check correctness
-    def _smooth_euler(self, eulers, alpha=0.5):
-        alpha = 0.2          # smoothing factor
-        deadband = np.deg2rad(0.5)  # deadband now in radians
+    def _smoothEulers(self, eulers):
+        alpha = self.quatAlpha
 
-        # Smooth all angles
-        for i in range(6):
-            if self.euler[i] is None:
-                self.euler[i] = eulers[i]
-            else:
-                # Prevent wraparound at ±π
-                diff = np.abs(eulers[i] - self.euler[i])
-                wrap_idx = diff > np.pi
-                eulers[i][wrap_idx] -= np.sign(eulers[i][wrap_idx]) * 2 * np.pi
-
-                # Apply smoothing (lowpass filter)
-                smoothed = alpha * np.array(eulers[i]) + (1 - alpha) * np.array(self.euler[i])
-
-                # Apply deadband: ignore tiny changes
-                delta = np.abs(smoothed - self.euler[i])
-                smoothed[delta < deadband] = self.euler[i][delta < deadband]
-
-                self.euler[i] = smoothed
-
+        if self.quatSmoothingMethod == 'ema':
+            self.CurrentEulerAngles = self._smoothWithEMA(eulers, alpha)
+        elif self.quatSmoothingMethod == 'kalman':
+            self.CurrentEulerAngles = self._smoothWithKalman(eulers)
+        elif self.quatSmoothingMethod == 'savgol':
+            self.CurrentEulerAngles = self._smoothWithSavgol(eulers)
+        elif self.quatSmoothingMethod == 'gaussian':
+            self.CurrentEulerAngles = self._smoothWithGaussian(eulers)
+        elif self.quatSmoothingMethod == 'median':
+            self.CurrentEulerAngles = self._smoothWithMedian(eulers)
 
 # endregion
 
@@ -590,13 +573,13 @@ class Hand:
         return angle
 
     # > Use current palm orientation to compute palm joint angles.
-    def _palm_to_joint_angles(self, alpha=0.3):
+    def _computePalmJointAngles(self, alpha=0.3):
 
         if not self.calibrated:
             return {39: 0.0, 40: 0.0}
 
         # | URDF joint rotation axes: Rotation ≈ +Y; Flexion ≈ –Z
-        palm_rot, palm_flex, _ = self.eulerAngles[0]  # YZX → Y, Z, X order
+        palm_rot, palm_flex, _ = self.CurrentEulerAngles[0]  # YZX → Y, Z, X order
 
         # > Deadband
         if abs(palm_rot) < 2/180 * np.pi: palm_rot = 0.0
@@ -607,41 +590,6 @@ class Hand:
         # > Convert to radians and apply sign for flexion
         rot_angle = np.clip(-(palm_rot) * scale_factor, -3.14159, 1.5708)
         flex_angle = np.clip(-(palm_flex) * scale_factor, -1.570796, 1.570796)
-
-        # --- Apply lightweight temporal smoothing and rate-limiting to avoid large instantaneous jumps ---
-        # Use previous output (self._prev_rot_angle) to preserve continuity and limit per-frame change.
-        prev = getattr(self, '_prev_rot_angle', None)
-        # max allowed angular velocity (deg/s) before clamping (tunable)
-        max_deg_per_sec = 180.0
-        # per-frame maximum change (radians)
-        max_delta = np.deg2rad(max_deg_per_sec) / max(1.0, float(self.sample_rate))
-
-        if prev is None:
-            smoothed = rot_angle
-        else:
-            # clamp instantaneous delta
-            delta = rot_angle - prev
-            if delta > max_delta:
-                rot_angle = prev + max_delta
-            elif delta < -max_delta:
-                rot_angle = prev - max_delta
-
-            # exponential smoothing (keep reasonably responsive)
-            alpha_s = 0.7
-            smoothed = alpha_s * rot_angle + (1.0 - alpha_s) * prev
-
-        # store for next frame
-        self._prev_rot_angle = smoothed
-
-        # use smoothed angle for output
-        rot_angle = smoothed
-
-        if self.debug:
-            print("Rotation angle (degrees):", np.degrees(palm_rot), "->", np.degrees(rot_angle))
-            # print("Flexion angle (degrees):", palm_flex, "->", np.degrees(flex_angle))
-
-        self.currentSimRotAngles.append(rot_angle)
-        # self.currentSimFlexAngles.append(flex_angle)
 
         # return {39: rot_angle, 40: flex_angle}
         return {39: rot_angle}
@@ -659,16 +607,13 @@ class Hand:
             dict: {joint_id: angle_in_radians} for all joints
         """
         # > Process sensor data and update quaternions
-        self._process_packet(frame)
-        
-        # > Compute Euler angles from Madgwick quaternions
-        self.eulerAngles = self._madg_to_euler()
+        self._processFrame(frame)
         
         if not self.calibrated:
-            return self._fallback_joint_mapping()
+            return self._fallbackJointMapping()
 
         # > Compute joint angles
-        palm_angles = self._palm_to_joint_angles(alpha=0.3)
+        palm_angles = self._computePalmJointAngles(alpha=0.3)
         # finger_angles = self._finger_to_joint_angles()
 
         # > Combine all joints
@@ -676,22 +621,12 @@ class Hand:
         joint_angles.update(palm_angles)
         # joint_angles.update(finger_angles)
         
-        # # Optional: global temporal smoothing
-        # if not hasattr(self, 'prev_joint_angles'):
-        #     self.prev_joint_angles = joint_angles.copy()
-        # else:
-        #     alpha_global = 0.5
-        #     for j in joint_angles:
-        #         joint_angles[j] = (alpha_global * joint_angles[j] + 
-        #                         (1 - alpha_global) * self.prev_joint_angles.get(j, joint_angles[j]))
-        #     self.prev_joint_angles = joint_angles.copy()
-        
         return joint_angles
 
     # * Fallback joint mapping before calibration.
-    def _fallback_joint_mapping(self):
+    def _fallbackJointMapping(self):
         joints = {}
-        eulers = self._madg_to_euler()
+        eulers = self._quatsToEulers()
         palm_roll, palm_pitch, _ = eulers[0]
         joints[39] = np.clip(palm_roll * self.wrist_scale, -1, 1)
         joints[40] = np.clip(palm_pitch * self.wrist_scale, -1, 1)
@@ -873,15 +808,6 @@ class Hand:
             arrays.append(np.array(parsed, dtype=object))
 
         return arrays
-
-    # arrays = csv_to_arrays("output.csv")
-    # a, b = arrays  # unpack if known number of columns
-
-    # a = np.array([1, 2, 3])
-    # b = np.array([[4, 5], [6, 7], [8, 9]])
-
-    # self.append_arrays_to_csv("output.csv", a)
-    # self.append_arrays_to_csv("output.csv", b)
 
     def append_sim_data(self, filename):
         self.append_arrays_to_csv(
@@ -1403,7 +1329,7 @@ class Hand:
         for i, label in enumerate(euler_labels):
             print(f"{label}: Mean={np.mean(calib_eulers[:, i]):.1f}°, Std={np.std(calib_eulers[:, i]):.1f}°, Range={np.max(calib_eulers[:, i])-np.min(calib_eulers[:, i]):.1f}°")
 
-    def _smooth_euler_angles(self, euler_angles, alpha=0.1):
+    def _smoothEulerAngles(self, euler_angles, alpha=0.1):
         """
         Smooth Euler angles using exponential moving average (EMA).
         
@@ -1430,7 +1356,7 @@ class Hand:
     # --------------------------------------------------------
     
     # * Initialize live smoothing state variables
-    def _init_live_smoothing(self):
+    def _initLiveSmoothing(self):
         """Initialize live smoothing state variables"""
         if not hasattr(self, '_live_smoothing_initialized') or not self._live_smoothing_initialized:
             # EMA state
@@ -1455,7 +1381,7 @@ class Hand:
             self._live_smoothing_initialized = True
 
     # * Reset live smoothing state variables
-    def reset_live_smoothing(self):
+    def _resetLiveSmoothing(self):
         """Reset all live smoothing state variables"""
         self._ema_prev = None
         self._kalman_state = None
@@ -1467,7 +1393,7 @@ class Hand:
             del self._live_smoothing_initialized
 
     # * Exponential Moving Average (EMA) smoothing applied to live incoming data
-    def smooth_live_ema(self, new_data, alpha=None):
+    def _smoothWithEMA(self, new_data, alpha=None):
         """
         Apply EMA smoothing to live incoming data.
         
@@ -1478,7 +1404,7 @@ class Hand:
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._init_live_smoothing()
+        self._initLiveSmoothing()
         
         if alpha is None:
             alpha = self.quatAlpha
@@ -1497,7 +1423,7 @@ class Hand:
         return smoothed
 
     # * 1D Kalman filter applied to live incoming data
-    def smooth_live_kalman(self, new_data, alpha=None):
+    def _smoothWithKalman(self, new_data, alpha=None):
         """
         Apply 1D Kalman filter to live incoming data.
         
@@ -1508,7 +1434,7 @@ class Hand:
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._init_live_smoothing()
+        self._initLiveSmoothing()
         
         if alpha is None:
             alpha = self.quatAlpha
@@ -1537,7 +1463,7 @@ class Hand:
         return self._kalman_state.copy()
 
     # * Savitzky-Golay filter applied to live incoming data
-    def smooth_live_savgol(self, new_data, alpha=None):
+    def _smoothWithSavgol(self, new_data, alpha=None):
         """
         Apply Savitzky-Golay filter to live incoming data using a sliding buffer.
         
@@ -1548,7 +1474,7 @@ class Hand:
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._init_live_smoothing()
+        self._initLiveSmoothing()
         
         if alpha is None:
             alpha = self.quatAlpha
@@ -1594,13 +1520,13 @@ class Hand:
                 return smoothed_column
             else:
                 # Not enough data yet, return EMA
-                return self.smooth_live_ema(new_data, alpha)
+                return self._smoothWithEMA(new_data, alpha)
         except ImportError:
             # Fallback to EMA
-            return self.smooth_live_ema(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha)
 
     # * Gaussian filter applied to live incoming data
-    def smooth_live_gaussian(self, new_data, alpha=None):
+    def _smoothWithGaussian(self, new_data, alpha=None):
         """
         Apply Gaussian filter to live incoming data using a sliding buffer.
         
@@ -1611,7 +1537,7 @@ class Hand:
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._init_live_smoothing()
+        self._initLiveSmoothing()
         
         if alpha is None:
             alpha = self.quatAlpha
@@ -1652,10 +1578,10 @@ class Hand:
                 smoothed_column[i] = smoothed_data[-1]  # Most recent value
             return smoothed_column
         except ImportError:
-            return self.smooth_live_ema(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha)
 
     # * Median filter followed by EMA smoothing live incoming data
-    def smooth_live_median(self, new_data, alpha=None):
+    def _smoothWithMedian(self, new_data, alpha=None):
         """
         Apply median filter followed by EMA to live incoming data.
         
@@ -1666,7 +1592,7 @@ class Hand:
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._init_live_smoothing()
+        self._initLiveSmoothing()
         
         if alpha is None:
             alpha = self.quatAlpha
@@ -1706,12 +1632,12 @@ class Hand:
                 median_filtered[i] = np.median(column_data)
             
             # Then apply EMA to the median-filtered result
-            return self.smooth_live_ema(median_filtered, alpha)
+            return self._smoothWithEMA(median_filtered, alpha)
         except Exception:
-            return self.smooth_live_ema(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha)
 
     # * General method to apply selected live smoothing method
-    def apply_live_smoothing(self, new_data, method=None, alpha=None):
+    def _applyLiveSmoothing(self, new_data, method=None, alpha=None):
         """
         Apply the specified smoothing method to live incoming data.
         
@@ -1728,18 +1654,18 @@ class Hand:
             method = self.quatSmoothingMethod
             
         if method == 'ema':
-            return self.smooth_live_ema(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha)
         elif method == 'kalman':
-            return self.smooth_live_kalman(new_data, alpha)
+            return self._smoothWithKalman(new_data, alpha)
         elif method == 'savgol':
-            return self.smooth_live_savgol(new_data, alpha)
+            return self._smoothWithSavgol(new_data, alpha)
         elif method == 'gaussian':
-            return self.smooth_live_gaussian(new_data, alpha)
+            return self._smoothWithGaussian(new_data, alpha)
         elif method == 'median':
-            return self.smooth_live_median(new_data, alpha)
+            return self._smoothWithMedian(new_data, alpha)
         else:
             print(f"Warning: Unknown smoothing method '{method}', using EMA")
-            return self.smooth_live_ema(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha)
 
 # endregion
 
@@ -1836,10 +1762,10 @@ class Hand:
 
 # endregion
 
-# region RAW CALIBRATION DATA SMOOTHING
-    # --------------------------------------------------------
-    # ------------ RAW CALIBRATION DATA SMOOTHING ------------
-    # --------------------------------------------------------
+# region STATIC RAW CALIBRATION DATA SMOOTHING
+    # ---------------------------------------------------------
+    # --------- STATIC RAW CALIBRATION DATA SMOOTHING ---------
+    # ---------------------------------------------------------
     # * Based on the smoothing methods and alphas selected, smooth the calibration data samples
     def _smoothCalibrationData(self, flatSamples, rightSamples, leftSamples, upsideDownSamples):
         if self.rawSmoothingMethod == 'ema':
@@ -2369,7 +2295,7 @@ class Hand:
             
             # Store both smoothed and unsmoothed versions
             calib_euler_angles_unsmoothed = calib_euler_angles.copy()
-            self._smooth_euler_angles(calib_euler_angles)
+            self._smoothEulerAngles(calib_euler_angles)
 
             # Store results with calibrated quaternions
             beta_results[beta] = {
@@ -2660,14 +2586,14 @@ class Hand:
         print(f"Applying {self.quatSmoothingMethod} smoothing with alpha={self.quatAlpha:.3f}")
         
         # Reset live smoothing state for clean processing
-        self.reset_live_smoothing()
+        self._resetLiveSmoothing()
         
         # Apply smoothing to each data point sequentially to simulate live processing
         smoothed_euler_angles = np.zeros_like(calib_euler_angles)
         
         for i in range(len(calib_euler_angles)):
             # Apply live smoothing to each data point
-            smoothed_point = self.apply_live_smoothing(calib_euler_angles[i])
+            smoothed_point = self._applyLiveSmoothing(calib_euler_angles[i])
             smoothed_euler_angles[i] = smoothed_point
         
         print(f"Completed processing with live smoothing")
@@ -2850,7 +2776,7 @@ class Hand:
             
             # Store both smoothed and unsmoothed versions
             euler_angles_unsmoothed = euler_angles.copy()
-            self._smooth_euler_angles(euler_angles)
+            self._smoothEulerAngles(euler_angles)
 
             # Store results
             beta_results[beta] = {
@@ -3189,7 +3115,7 @@ class Hand:
             
             # Store both smoothed and unsmoothed versions
             euler_angles_unsmoothed = euler_angles.copy()
-            self._smooth_euler_angles(euler_angles)
+            self._smoothEulerAngles(euler_angles)
 
             # Store results
             beta_results[beta] = {
