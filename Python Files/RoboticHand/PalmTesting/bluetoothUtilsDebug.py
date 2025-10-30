@@ -70,13 +70,33 @@ async def connect_ble(device_name=DEVICE_NAME, uuid=CHARACTERISTIC_UUID):
     return False
 
 async def disconnect_ble(uuid=CHARACTERISTIC_UUID):
-    """Disconnect BLE client."""
+    """Disconnect BLE client with robust error handling."""
     global ble_client
-    if ble_client and ble_client.is_connected:
-        await ble_client.stop_notify(uuid)
-        await ble_client.disconnect()
-        print("Disconnected BLE")
-        ble_client = None
+    if ble_client:
+        try:
+            if ble_client.is_connected:
+                # Stop notifications first
+                try:
+                    await asyncio.wait_for(ble_client.stop_notify(uuid), timeout=1.0)
+                except (asyncio.TimeoutError, Exception):
+                    pass  # Ignore timeout or other errors during stop_notify
+                
+                # Disconnect
+                try:
+                    await asyncio.wait_for(ble_client.disconnect(), timeout=2.0)
+                    print("Disconnected BLE")
+                except (asyncio.TimeoutError, Exception):
+                    print("BLE disconnect timeout (forced cleanup)")
+            
+            # Always clear the client reference
+            ble_client = None
+            
+            # Give background threads time to clean up
+            await asyncio.sleep(0.1)
+            
+        except Exception as e:
+            print(f"BLE disconnect error (continuing anyway): {e}")
+            ble_client = None
 
 async def send_command(command: str, uuid=WRITE_CHAR_UUID):
     """Send a command over BLE using persistent client."""

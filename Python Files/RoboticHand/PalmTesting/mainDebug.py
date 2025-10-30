@@ -1,3 +1,32 @@
+"""
+Live Simulation Debug Module
+============================
+
+This module provides live robotic hand simulation with optional data recording and analysis.
+
+Key Features:
+- Live PyBullet simulation with Bluetooth sensor data
+- Optional recording of raw vs smoothed sensor data and Euler angles
+- Comprehensive plotting and analysis of recorded data
+- Multiple visualization modes (cube animation, sensor graphs, simulation)
+
+Recording Capability (liveSimulation mode with recordLive=True):
+- Raw sensor data (39 channels: palm + 5 finger IMUs)  
+- Smoothed sensor data (after raw data smoothing)
+- Raw Euler angles (from quaternion processing)
+- Smoothed Euler angles (after quaternion smoothing)
+
+Plotting Functions:
+- plot_live_simulation_data(): Comprehensive analysis plots
+- Raw vs smoothed comparisons for all sensor channels
+- Accelerometer-derived vs quaternion-derived angle comparison
+- Statistical analysis of smoothing effectiveness
+
+Usage:
+    Set mode = 'liveSimulation' for live simulation with recording
+    Set mode = 'plotLiveData' to analyze previously recorded data
+"""
+
 from handPipelineDebug import run_calibration, load_calibration_from_csv
 import asyncio
 import time
@@ -19,15 +48,22 @@ urdf_path = os.path.join(urdf_dir, "GeorgeHands.urdf")
 debug = True
 samplesToTake = 5
 
-def set_hand_joint_angles(angles_dict):
+def set_hand_joint_angles(angles_dict, robot):
+    if angles_dict is None or not p.isConnected():
+        return
+    
     for joint_index, angle in angles_dict.items():
-        p.setJointMotorControl2( # sends a command to the PyBullet motor at each joint:
-            bodyUniqueId=robot,
-            jointIndex=joint_index, 
-            controlMode=p.POSITION_CONTROL, # move the joint to a specific angle 
-            targetPosition=angle, # the desired rotation
-            force=5.0 # maximum torque the motor can apply to reach the target
-        )
+        try:
+            p.setJointMotorControl2( # sends a command to the PyBullet motor at each joint:
+                bodyUniqueId=robot,
+                jointIndex=joint_index, 
+                controlMode=p.POSITION_CONTROL, # move the joint to a specific angle 
+                targetPosition=angle, # the desired rotation
+                force=5.0 # maximum torque the motor can apply to reach the target
+            )
+        except Exception as e:
+            # If PyBullet connection is lost, skip joint control
+            break
 
 async def animate_quaternion_cube(hand, update_interval=0.001):
     """
@@ -845,6 +881,41 @@ async def live_cube_only(hand, update_interval=0.001):
         if plt.fignum_exists(fig.number):
             plt.close(fig)
 
+async def _save_simulation_data(hand, currentSimFrames, currentSimTimes, recordLive, live_data_records):
+    """Helper function to save simulation data and handle cleanup"""
+    try:
+        await send_command("POLL")  
+        hand.append_arrays_to_csv("output.csv", np.array(currentSimFrames), np.array(currentSimTimes))
+        hand.append_sim_data("output_quats.csv")
+        
+        # Save live recording data if enabled
+        if recordLive and live_data_records:
+            import csv
+            filename = f"live_simulation_data_{int(time.time())}.csv"
+            
+            # Get full path to save location
+            full_path = os.path.abspath(filename)
+            
+            # Create header
+            header = ['Time'] + \
+                    [f'Raw_Sensor_{i}' for i in range(39)] + \
+                    [f'Smoothed_Sensor_{i}' for i in range(39)] + \
+                    ['Raw_Euler_Roll', 'Raw_Euler_Pitch', 'Raw_Euler_Yaw'] + \
+                    ['Smoothed_Euler_Roll', 'Smoothed_Euler_Pitch', 'Smoothed_Euler_Yaw']
+            
+            with open(filename, 'w', newline='') as csvfile:
+                writer = csv.writer(csvfile)
+                writer.writerow(header)
+                writer.writerows(live_data_records)
+            
+            print(f"Live simulation data saved to: {full_path}")
+            print(f"Recorded {len(live_data_records)} samples over {live_data_records[-1][0]:.2f} seconds")
+            print(f"To plot this data, use mode='plotLiveData' and specify: {filename}")
+        elif recordLive:
+            print("Recording was enabled but no data was captured.")
+    except Exception as e:
+        print(f"Error saving simulation data: {e}")
+
 async def main():
     hand = Hand(100)
     currentSimFrames = []
@@ -853,18 +924,25 @@ async def main():
     rawCalibrationFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\palm_calibration.csv"
     rawMotionFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\rawCalibrationAndMotion_recording.csv"
 
-    user_input = await asyncio.to_thread(input, f"Enter number of samples to take for calibration (current: {samplesToTake}): ")
-    try:
-        samplesToTake = int(user_input.strip())
-        print(f"Samples to take set to: {samplesToTake}")
-    except ValueError:
-        print(f"Invalid input. Using default: {samplesToTake}")
- 
-    # Available modes: 'recordCalibAndMotion', 'recordAndPlotRaw', 'rawSensorAnalysis', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky'
+    # Available modes: 'recordCalibAndMotion', 'recordAndPlotRaw', 'rawSensorAnalysis', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky', 'liveSimulation', 'plotLiveData', 'createTestData'
     # 'recordCalibAndMotion' = record to CSV only, 'recordAndPlotRaw' = record + plot raw sensor data
     # 'rawSensorAnalysis' = interactive analysis of recorded raw sensor data with smoothing controls
     # 'liveGraphAndCube' = cube + all sensor graphs, 'liveGraphs' = 9 sensor graphs only, 'liveCube' = cube only
+    # 'liveSimulation' = live robotic hand simulation with optional data recording
+    # 'plotLiveData' = plot previously recorded live simulation data
+    # 'createTestData' = create synthetic test data for plotting demo
     mode = 'liveSimulation'  # Change this to any of the available modes
+    
+    # Only ask for input in modes that need it
+    if mode in ['recordCalibAndMotion', 'recordAndPlotRaw', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky', 'liveSimulation']:
+        user_input = await asyncio.to_thread(input, f"Enter number of samples to take for calibration (current: {samplesToTake}): ")
+        try:
+            samplesToTake = int(user_input.strip())
+            print(f"Samples to take set to: {samplesToTake}")
+        except ValueError:
+            print(f"Invalid input. Using default: {samplesToTake}")
+    else:
+        print(f"Using default samples: {samplesToTake}")  # For modes that don't need input
     
     if mode == 'calibMotion': # Tune beta parameter with recorded motion data
         hand.live_beta_tuning_analysis(rawCalibrationFile)
@@ -880,11 +958,11 @@ async def main():
         
         # Run calibration routine
         print("Running calibration routine...")
-        hand = await run_calibration(hand, True, samplesToTake)
+        hand = await run_calibration(hand, samplesToTake, True)
         print("Calibration complete.")
         
         # Prepare for recording
-        print("Ready to record raw data.")
+        print("Ready to record raw motion data.")
         await asyncio.to_thread(input, "Press Enter to START recording...")
         
         # Start data collection
@@ -895,7 +973,7 @@ async def main():
         last_frame_time = None
         start_time = time.perf_counter()
         
-        print("Recording quaternions... Press Enter to STOP recording.")
+        print("Recording motion data... Press Enter to STOP recording.")
         
         # Create a task to monitor for Enter key press
         async def wait_for_enter():
@@ -927,7 +1005,7 @@ async def main():
                     last_frame_time = now
                     
                     # Extract palm accelerometer and gyroscope data (no quaternion processing)
-                    P, fingers = hand._unwrap_packet(frame)
+                    P, fingers = hand._unwrapFrame(frame)
                     palm_acc = P[:3]  # ax, ay, az
                     palm_gyr = P[3:6]  # gx, gy, gz
                     palm_mag = P[6:9]  # mx, my, mz
@@ -1210,16 +1288,45 @@ async def main():
     elif mode == 'liveSimulation': # Live control of robotic hand simulation
         p.connect(p.GUI) # Open simulation with GUI
         p.setAdditionalSearchPath(pybullet_data.getDataPath()) # To load other files from pybullet_data
+        robot = p.loadURDF(urdf_path, useFixedBase=True)
 
+        # Ask user if they want to record live data
+        try:
+            record_response = await asyncio.to_thread(input, "Record live data to CSV? (y/n): ")
+            recordLive = record_response.strip().lower().startswith('y')
+        except (EOFError, KeyboardInterrupt):
+            print("No input provided, defaulting to record live data: Yes")
+            recordLive = True  # Default to recording if no input
+        
+        # Initialize recording data structures if needed
+        live_data_records = [] if recordLive else None
+        
         # 1. Connect BLE
         if not await connect_ble():
             return
         
         # 3. Run calibration
-        hand = await run_calibration(hand, samplesToTake) # New data
+        try:
+            hand = await run_calibration(hand, samplesToTake) # New data
+        except (EOFError, KeyboardInterrupt) as e:
+            print(f"Calibration interrupted ({type(e).__name__}), using default calibration")
+            # Continue with default calibration or load from file
+            from handPipelineDebug import load_calibration_from_csv
+            try:
+                hand = load_calibration_from_csv(hand, snip=samplesToTake)
+                print("Loaded existing calibration from CSV")
+            except Exception as calib_e:
+                print(f"Could not load existing calibration: {calib_e}")
+                print("Continuing without calibration")
+                hand.calibrated = False
 
         print("Ready for live data capture.")
-        await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
+        if recordLive:
+            print("Live data recording is ENABLED - all sensor data will be saved.")
+        try:
+            await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
+        except (EOFError, KeyboardInterrupt):
+            print("Auto-starting simulation...")  # Continue without waiting for input
 
         await send_command("POLL")
 
@@ -1227,6 +1334,7 @@ async def main():
         last_frame_time = None
         smoothed_freq = None
         counter = 0
+        start_time = time.perf_counter()
 
         try:
             while True:
@@ -1238,6 +1346,7 @@ async def main():
 
                     # > Measure incoming sample rate
                     now = time.perf_counter()
+                    relative_time = now - start_time
                     currentSimFrames.append(frame[:9]) # Store only palm data for analysis later
                     currentSimTimes.append(now)
 
@@ -1253,30 +1362,529 @@ async def main():
                     
                     last_frame_time = now
                     
-                    # > Process frame and set joint angles in simulation
-                    joint_angles = hand.frame_to_joint_angles(frame)
-                    set_hand_joint_angles(joint_angles)
+                    # > Record live data if enabled
+                    if recordLive:
+                        # Get raw sensor data (incoming)
+                        raw_sensor_data = np.array(frame)
+                        
+                        # Process frame to get smoothed sensor data and update quaternions
+                        # We need to manually do what _processFrame does to capture intermediate data
+                        try:
+                            # Get smoothed sensor data using the hand's smoothing
+                            smoothed_sensor_data = hand.smoothRawSensorData(raw_sensor_data)
+                            
+                            # Manually process the smoothed frame to get quaternions
+                            P, fingers = hand._unwrapFrame(smoothed_sensor_data)
+                            
+                            # Store old quaternion to compare
+                            old_palm_quat = hand.palmQuat_WorldFrame.copy() if hasattr(hand, 'palmQuat_WorldFrame') else np.array([0, 0, 0, 1])
+                            
+                            # Update Madgwick with smoothed data
+                            if not (np.any(np.isnan(P)) or np.all(P == 0)):
+                                hand._updateMadgwick(P, fingers)
+                            
+                            # Get euler angles - only if calibrated
+                            if hand.calibrated:
+                                # _quatsToEulers() doesn't return anything, it sets CurrentEulerAngles
+                                hand._quatsToEulers()  # This updates hand.CurrentEulerAngles
+                                
+                                # Check if CurrentEulerAngles exists and has valid data
+                                if (hasattr(hand, 'CurrentEulerAngles') and hand.CurrentEulerAngles is not None and 
+                                    len(hand.CurrentEulerAngles) > 0 and hand.CurrentEulerAngles[0] is not None):
+                                    raw_euler_angles = np.array(hand.CurrentEulerAngles[0])  # Get palm euler angles
+                                else:
+                                    # Fallback to zero angles if not available
+                                    raw_euler_angles = np.zeros(3)
+                            else:
+                                # Not calibrated yet, use zero angles
+                                raw_euler_angles = np.zeros(3)
+                            
+                            # Get smoothed euler angles
+                            smoothed_euler_angles = hand.smoothEulerAngles(np.array(raw_euler_angles))
+                            
+                            # Create record: [time, raw_sensors(39), smoothed_sensors(39), raw_euler(3), smoothed_euler(3)]
+                            record = [relative_time] + raw_sensor_data.tolist() + smoothed_sensor_data.tolist() + raw_euler_angles.tolist() + smoothed_euler_angles.tolist()
+                            live_data_records.append(record)
+                            
+                        except Exception as e:
+                            if counter <= 10:  # Only print first few errors to avoid spam
+                                print(f"Recording error at frame {counter}: {e}")
+                                print(f"  - Calibrated: {hand.calibrated}")
+                                print(f"  - Has CurrentEulerAngles: {hasattr(hand, 'CurrentEulerAngles')}")
+                            elif counter == 11:
+                                print("Suppressing further recording error messages...")
+                            # Fallback processing
+                            hand._processFrame(frame)
+                        
+                        # Get joint angles for simulation
+                        joint_angles = hand._computePalmJointAngles(alpha=0.3) if hand.calibrated else hand._fallbackJointMapping()
+                    else:
+                        # > Process frame and set joint angles in simulation (normal path)
+                        joint_angles = hand.frame_to_joint_angles(frame)
+                    
+                    set_hand_joint_angles(joint_angles, robot)
 
                 # > Step the simulation
                 p.stepSimulation()
                 await asyncio.sleep(0.001)  # Non-blocking sleep for event loop
 
-        except KeyboardInterrupt:
-            print("Stopping simulation.")
-            await send_command("POLL")  
-            hand.append_arrays_to_csv("output.csv", np.array(currentSimFrames), np.array(currentSimTimes))
-            hand.append_sim_data("output_quats.csv")
+        except Exception as e:
+            print(f"Stopping simulation ({type(e).__name__}: {e}).")
+        
         finally:
+            await _save_simulation_data(hand, currentSimFrames, currentSimTimes, recordLive, live_data_records)
             await disconnect_ble()
             p.disconnect()
+                
+
+
+    elif mode == 'plotLiveData': # Plot previously recorded live simulation data
+        # Prioritize actual live simulation data files over test files
+        import glob
+        
+        # First search for actual live simulation data files (with timestamps)
+        search_patterns = [
+            "live_simulation_data_*.csv",  # Current directory
+            "PalmTesting/live_simulation_data_*.csv",  # PalmTesting subdirectory
+            "../live_simulation_data_*.csv",  # Parent directory
+            "h:/Y4 S2/Skripsie/SkripsieCode/Python Files/RoboticHand/live_simulation_data_*.csv",  # Full path
+            "h:/Y4 S2/Skripsie/SkripsieCode/Python Files/RoboticHand/PalmTesting/live_simulation_data_*.csv"  # Full path to PalmTesting
+        ]
+        
+        all_files = []
+        print("Searching for live simulation data files...")
+        print(f"Current working directory: {os.getcwd()}")
+        
+        for pattern in search_patterns:
+            files = glob.glob(pattern)
+            if files:
+                print(f"Found {len(files)} live data files with pattern: {pattern}")
+                all_files.extend(files)
+        
+        if all_files:
+            # Remove duplicates and get most recent live data file
+            unique_files = list(set(all_files))
+            csv_file = max(unique_files, key=lambda x: os.path.getctime(x))
+            print(f"Using most recent live data file: {csv_file}")
+        else:
+            # If no live data files found, fall back to test file
+            print("No live simulation data files found.")
+            test_file = "test_live_simulation_data.csv"
+            if os.path.exists(test_file):
+                csv_file = test_file
+                print(f"Falling back to test file: {csv_file}")
+            else:
+                print("No test file found either.")
+                print("Available CSV files in current directory:")
+                all_csv = glob.glob("*.csv")
+                if all_csv:
+                    for f in all_csv[:10]:  # Show first 10 CSV files
+                        print(f"  - {f}")
+                    if len(all_csv) > 10:
+                        print(f"  ... and {len(all_csv) - 10} more")
+                else:
+                    print("  No CSV files found")
+                
+                # Ask user to specify a file
+                csv_file = await asyncio.to_thread(input, "Enter full path to CSV file (or 'cancel' to exit): ")
+                if csv_file.strip().lower() == 'cancel':
+                    return
+                csv_file = csv_file.strip()
+        
+        if csv_file and os.path.exists(csv_file):
+            plot_live_simulation_data(csv_file)
+        else:
+            print(f"File not found: {csv_file}")
+            return
+
+    elif mode == 'createTestData': # Create test data for plotting
+        print("Creating test live simulation data file...")
+        import csv
+        import math
+        
+        filename = "test_live_simulation_data.csv"
+        
+        # Create header
+        header = ['Time'] + \
+                [f'Raw_Sensor_{i}' for i in range(39)] + \
+                [f'Smoothed_Sensor_{i}' for i in range(39)] + \
+                ['Raw_Euler_Roll', 'Raw_Euler_Pitch', 'Raw_Euler_Yaw'] + \
+                ['Smoothed_Euler_Roll', 'Smoothed_Euler_Pitch', 'Smoothed_Euler_Yaw']
+        
+        # Generate test data (500 samples over 10 seconds)
+        test_data = []
+        for i in range(500):
+            t = i * 0.02  # 50 Hz sample rate
+            
+            # Generate synthetic sensor data with some noise and trends
+            raw_sensors = []
+            smoothed_sensors = []
+            
+            for j in range(39):
+                # Different patterns for different sensors
+                if j < 3:  # Accelerometer
+                    base_val = math.sin(t * 0.5 + j) * 0.5
+                    noise = (np.random.random() - 0.5) * 0.2
+                    raw = base_val + noise
+                    smoothed = base_val + noise * 0.3  # Less noise
+                elif j < 6:  # Gyroscope  
+                    base_val = math.cos(t * 0.3 + j) * 50
+                    noise = (np.random.random() - 0.5) * 20
+                    raw = base_val + noise
+                    smoothed = base_val + noise * 0.4
+                elif j < 9:  # Magnetometer
+                    base_val = math.sin(t * 0.1 + j) * 30
+                    noise = (np.random.random() - 0.5) * 10
+                    raw = base_val + noise
+                    smoothed = base_val + noise * 0.5
+                else:  # Finger sensors
+                    base_val = math.sin(t * 0.2 + j * 0.1) * 2
+                    noise = (np.random.random() - 0.5) * 0.5
+                    raw = base_val + noise
+                    smoothed = base_val + noise * 0.6
+                
+                raw_sensors.append(raw)
+                smoothed_sensors.append(smoothed)
+            
+            # Generate Euler angles
+            raw_roll = math.sin(t * 0.4) * 30 + (np.random.random() - 0.5) * 10
+            raw_pitch = math.cos(t * 0.3) * 20 + (np.random.random() - 0.5) * 8
+            raw_yaw = math.sin(t * 0.2) * 45 + (np.random.random() - 0.5) * 15
+            
+            # Smoothed versions with less noise
+            smooth_roll = raw_roll * 0.8 + (np.random.random() - 0.5) * 2
+            smooth_pitch = raw_pitch * 0.8 + (np.random.random() - 0.5) * 2  
+            smooth_yaw = raw_yaw * 0.8 + (np.random.random() - 0.5) * 3
+            
+            # Create record
+            record = [t] + raw_sensors + smoothed_sensors + [raw_roll, raw_pitch, raw_yaw] + [smooth_roll, smooth_pitch, smooth_yaw]
+            test_data.append(record)
+        
+        # Save test data
+        with open(filename, 'w', newline='') as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(header)
+            writer.writerows(test_data)
+        
+        full_path = os.path.abspath(filename)
+        print(f"Test data created: {full_path}")
+        print(f"Generated {len(test_data)} samples over {test_data[-1][0]:.2f} seconds")
+        print(f"To plot this data, set mode='plotLiveData' and specify: {filename}")
 
     else:
         print(f"Unknown mode: {mode}. Exiting.")
         return   
+
+def plot_live_simulation_data(csv_filename):
+    """
+    Plot the recorded live simulation data showing raw vs smoothed sensor data,
+    raw vs smoothed quaternions/euler angles, and comparison plots.
+    
+    This function creates comprehensive plots showing:
+    1. Raw vs Smoothed sensor data (accelerometer, gyroscope, magnetometer)
+    2. Raw vs Smoothed Euler angles (roll, pitch, yaw)  
+    3. Accelerometer-derived angles vs Quaternion-derived angles
+    4. Sensor magnitude analysis
+    
+    Usage Examples:
+        # To plot a specific file:
+        plot_live_simulation_data("live_simulation_data_1234567890.csv")
+        
+        # To run in 'plotLiveData' mode (finds most recent file automatically):
+        # Set mode = 'plotLiveData' in main() function
+    
+    Parameters:
+        csv_filename: str, path to the CSV file containing recorded live simulation data
+                     File should contain columns for Time, Raw_Sensor_0-38, Smoothed_Sensor_0-38,
+                     Raw_Euler_Roll/Pitch/Yaw, Smoothed_Euler_Roll/Pitch/Yaw
+    """
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import numpy as np
+    
+    # Load the data
+    try:
+        data = pd.read_csv(csv_filename)
+        print(f"Loaded {len(data)} samples from {csv_filename}")
+    except FileNotFoundError:
+        print(f"File {csv_filename} not found!")
+        return
+    except Exception as e:
+        print(f"Error loading file: {e}")
+        return
+    
+    # Extract time column
+    times = data['Time'].values
+    
+    # Extract raw sensor data (39 values)
+    raw_sensor_cols = [f'Raw_Sensor_{i}' for i in range(39)]
+    raw_sensors = data[raw_sensor_cols].values
+    
+    # Extract smoothed sensor data (39 values) 
+    smoothed_sensor_cols = [f'Smoothed_Sensor_{i}' for i in range(39)]
+    smoothed_sensors = data[smoothed_sensor_cols].values
+    
+    # Extract palm sensor data (first 9 values: ax, ay, az, gx, gy, gz, mx, my, mz)
+    raw_palm_acc = raw_sensors[:, :3]  # Accelerometer
+    raw_palm_gyro = raw_sensors[:, 3:6]  # Gyroscope
+    raw_palm_mag = raw_sensors[:, 6:9]  # Magnetometer
+    
+    smoothed_palm_acc = smoothed_sensors[:, :3]  # Smoothed Accelerometer
+    smoothed_palm_gyro = smoothed_sensors[:, 3:6]  # Smoothed Gyroscope
+    smoothed_palm_mag = smoothed_sensors[:, 6:9]  # Smoothed Magnetometer
+    
+    # Extract euler angle data
+    raw_euler = data[['Raw_Euler_Roll', 'Raw_Euler_Pitch', 'Raw_Euler_Yaw']].values
+    smoothed_euler = data[['Smoothed_Euler_Roll', 'Smoothed_Euler_Pitch', 'Smoothed_Euler_Yaw']].values
+    
+    # Create comprehensive plots
+    fig = plt.figure(figsize=(20, 16))
+    
+    # ========================
+    # 1. Raw vs Smoothed Palm Sensor Data (3x3 grid)
+    # ========================
+    
+    # Accelerometer plots
+    ax1 = plt.subplot(4, 3, 1)
+    plt.plot(times, raw_palm_acc[:, 0], 'r-', alpha=0.7, linewidth=1, label='Raw Acc X')
+    plt.plot(times, smoothed_palm_acc[:, 0], 'r-', linewidth=2, label='Smoothed Acc X')
+    plt.title('Palm Accelerometer X')
+    plt.ylabel('Acceleration (g)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax2 = plt.subplot(4, 3, 2)
+    plt.plot(times, raw_palm_acc[:, 1], 'g-', alpha=0.7, linewidth=1, label='Raw Acc Y')
+    plt.plot(times, smoothed_palm_acc[:, 1], 'g-', linewidth=2, label='Smoothed Acc Y')
+    plt.title('Palm Accelerometer Y')
+    plt.ylabel('Acceleration (g)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax3 = plt.subplot(4, 3, 3)
+    plt.plot(times, raw_palm_acc[:, 2], 'b-', alpha=0.7, linewidth=1, label='Raw Acc Z')
+    plt.plot(times, smoothed_palm_acc[:, 2], 'b-', linewidth=2, label='Smoothed Acc Z')
+    plt.title('Palm Accelerometer Z')
+    plt.ylabel('Acceleration (g)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    # Gyroscope plots
+    ax4 = plt.subplot(4, 3, 4)
+    plt.plot(times, raw_palm_gyro[:, 0], 'r-', alpha=0.7, linewidth=1, label='Raw Gyro X')
+    plt.plot(times, smoothed_palm_gyro[:, 0], 'r-', linewidth=2, label='Smoothed Gyro X')
+    plt.title('Palm Gyroscope X')
+    plt.ylabel('Angular Velocity (deg/s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax5 = plt.subplot(4, 3, 5)
+    plt.plot(times, raw_palm_gyro[:, 1], 'g-', alpha=0.7, linewidth=1, label='Raw Gyro Y')
+    plt.plot(times, smoothed_palm_gyro[:, 1], 'g-', linewidth=2, label='Smoothed Gyro Y')
+    plt.title('Palm Gyroscope Y')
+    plt.ylabel('Angular Velocity (deg/s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax6 = plt.subplot(4, 3, 6)
+    plt.plot(times, raw_palm_gyro[:, 2], 'b-', alpha=0.7, linewidth=1, label='Raw Gyro Z')
+    plt.plot(times, smoothed_palm_gyro[:, 2], 'b-', linewidth=2, label='Smoothed Gyro Z')
+    plt.title('Palm Gyroscope Z')
+    plt.ylabel('Angular Velocity (deg/s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    # Magnetometer plots
+    ax7 = plt.subplot(4, 3, 7)
+    plt.plot(times, raw_palm_mag[:, 0], 'r-', alpha=0.7, linewidth=1, label='Raw Mag X')
+    plt.plot(times, smoothed_palm_mag[:, 0], 'r-', linewidth=2, label='Smoothed Mag X')
+    plt.title('Palm Magnetometer X')
+    plt.ylabel('Magnetic Field (µT)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax8 = plt.subplot(4, 3, 8)
+    plt.plot(times, raw_palm_mag[:, 1], 'g-', alpha=0.7, linewidth=1, label='Raw Mag Y')
+    plt.plot(times, smoothed_palm_mag[:, 1], 'g-', linewidth=2, label='Smoothed Mag Y')
+    plt.title('Palm Magnetometer Y')
+    plt.ylabel('Magnetic Field (µT)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax9 = plt.subplot(4, 3, 9)
+    plt.plot(times, raw_palm_mag[:, 2], 'b-', alpha=0.7, linewidth=1, label='Raw Mag Z')
+    plt.plot(times, smoothed_palm_mag[:, 2], 'b-', linewidth=2, label='Smoothed Mag Z')
+    plt.title('Palm Magnetometer Z')
+    plt.ylabel('Magnetic Field (µT)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    # ========================
+    # 2. Raw vs Smoothed Euler Angles (bottom row)
+    # ========================
+    
+    ax10 = plt.subplot(4, 3, 10)
+    plt.plot(times, raw_euler[:, 0], 'r-', alpha=0.7, linewidth=1, label='Raw Roll')
+    plt.plot(times, smoothed_euler[:, 0], 'r-', linewidth=2, label='Smoothed Roll')
+    plt.title('Euler Roll Angle')
+    plt.ylabel('Angle (degrees)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax11 = plt.subplot(4, 3, 11)
+    plt.plot(times, raw_euler[:, 1], 'g-', alpha=0.7, linewidth=1, label='Raw Pitch')
+    plt.plot(times, smoothed_euler[:, 1], 'g-', linewidth=2, label='Smoothed Pitch')
+    plt.title('Euler Pitch Angle')
+    plt.ylabel('Angle (degrees)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    ax12 = plt.subplot(4, 3, 12)
+    plt.plot(times, raw_euler[:, 2], 'b-', alpha=0.7, linewidth=1, label='Raw Yaw')
+    plt.plot(times, smoothed_euler[:, 2], 'b-', linewidth=2, label='Smoothed Yaw')
+    plt.title('Euler Yaw Angle')
+    plt.ylabel('Angle (degrees)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    plt.tight_layout()
+    plt.suptitle(f'Live Simulation Data Analysis - {len(data)} samples over {times[-1]:.2f}s', 
+                 fontsize=16, y=0.98)
+    plt.show()
+    
+    # ========================
+    # Create second figure: Comparison between Smoothed Accelerometer and Smoothed Euler Angles
+    # ========================
+    
+    fig2 = plt.figure(figsize=(15, 10))
+    
+    # Convert accelerometer data to angles for comparison
+    acc_roll = np.arctan2(smoothed_palm_acc[:, 1], smoothed_palm_acc[:, 2]) * 180 / np.pi
+    acc_pitch = np.arctan2(-smoothed_palm_acc[:, 0], 
+                          np.sqrt(smoothed_palm_acc[:, 1]**2 + smoothed_palm_acc[:, 2]**2)) * 180 / np.pi
+    
+    # Roll comparison
+    ax1 = plt.subplot(2, 2, 1)
+    plt.plot(times, acc_roll, 'b-', linewidth=2, alpha=0.7, label='Accel-derived Roll')
+    plt.plot(times, smoothed_euler[:, 0], 'r-', linewidth=2, label='Quaternion-derived Roll')
+    plt.title('Roll Angle Comparison')
+    plt.ylabel('Angle (degrees)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    # Pitch comparison
+    ax2 = plt.subplot(2, 2, 2)
+    plt.plot(times, acc_pitch, 'b-', linewidth=2, alpha=0.7, label='Accel-derived Pitch')
+    plt.plot(times, smoothed_euler[:, 1], 'r-', linewidth=2, label='Quaternion-derived Pitch')
+    plt.title('Pitch Angle Comparison')
+    plt.ylabel('Angle (degrees)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    # Combined accelerometer magnitude
+    ax3 = plt.subplot(2, 2, 3)
+    acc_magnitude = np.sqrt(np.sum(smoothed_palm_acc**2, axis=1))
+    plt.plot(times, acc_magnitude, 'g-', linewidth=2, label='Acceleration Magnitude')
+    plt.axhline(y=1.0, color='k', linestyle='--', alpha=0.5, label='1g Reference')
+    plt.title('Accelerometer Magnitude')
+    plt.ylabel('Acceleration (g)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    # Angular velocity magnitude
+    ax4 = plt.subplot(2, 2, 4)
+    gyro_magnitude = np.sqrt(np.sum(smoothed_palm_gyro**2, axis=1))
+    plt.plot(times, gyro_magnitude, 'm-', linewidth=2, label='Angular Velocity Magnitude')
+    plt.title('Gyroscope Magnitude')
+    plt.ylabel('Angular Velocity (deg/s)')
+    plt.xlabel('Time (s)')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    
+    plt.tight_layout()
+    plt.suptitle('Sensor Data Analysis and Comparisons', fontsize=16, y=0.98)
+    plt.show()
+    
+    # Print summary statistics
+    print(f"\n=== Data Summary ===")
+    print(f"Recording duration: {times[-1]:.2f} seconds")
+    print(f"Sample rate: {len(times) / times[-1]:.1f} Hz")
+    print(f"Total samples: {len(times)}")
+    
+    print(f"\n=== Smoothing Effectiveness ===")
+    for axis, name in enumerate(['Roll', 'Pitch', 'Yaw']):
+        raw_std = np.std(raw_euler[:, axis])
+        smooth_std = np.std(smoothed_euler[:, axis])
+        improvement = ((raw_std - smooth_std) / raw_std) * 100
+        print(f"{name}: Raw std = {raw_std:.2f}°, Smoothed std = {smooth_std:.2f}° ({improvement:.1f}% improvement)")
+
 # -------------------------
 # Entry point
 # -------------------------
 if __name__ == "__main__":
-    result = asyncio.run(main())  # Single event loop for everything
+    try:
+        result = asyncio.run(main())  # Single event loop for everything
+    except KeyboardInterrupt:
+        print(f"\n=== PROGRAM INTERRUPTED BY USER (Ctrl+C) ===")
+        print("Attempting to save any available data...")
+        # Try to save data if possible
+        try:
+            # Import necessary modules
+            import numpy as np
+            import csv
+            import time
+            import os
+            
+            # Check for existing data files that might have been partially written
+            import glob
+            recent_files = glob.glob("live_simulation_data_*.csv") + glob.glob("output*.csv")
+            if recent_files:
+                print(f"Found existing data files: {', '.join(recent_files[-3:])}")  # Show last 3 files
+            else:
+                print("No existing data files found to recover.")
+        except Exception as save_error:
+            print(f"Could not save emergency data: {save_error}")
+        
+        # Give time for bluetooth background threads to clean up
+        try:
+            import asyncio
+            import time
+            print("Cleaning up Bluetooth connections...")
+            time.sleep(0.5)  # Give background threads time to finish
+        except:
+            pass
+            
+        print("Program terminated by user.")
+    except Exception as e:
+        print(f"\n=== PROGRAM TERMINATION ({type(e).__name__}: {e}) ===")
+        print("Attempting to save any available data...")
+        # Try to save data if possible
+        try:
+            # Import necessary modules
+            import numpy as np
+            import csv
+            import time
+            import os
+            
+            # Check for existing data files that might have been partially written
+            import glob
+            recent_files = glob.glob("live_simulation_data_*.csv") + glob.glob("output*.csv")
+            if recent_files:
+                print(f"Found existing data files: {', '.join(recent_files[-3:])}")  # Show last 3 files
+            else:
+                print("No existing data files found to recover.")
+        except Exception as save_error:
+            print(f"Could not save emergency data: {save_error}")
+        
+        print("Program terminated.")
     
 

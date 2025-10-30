@@ -92,7 +92,8 @@ class Hand:
         self.madgwickPalm = Madgwick(beta=self.madgBeta, frequency=sample_rate)
 
         # === STATE VARIABLES ===
-        self.euler = [np.zeros(3)] * 6
+        self.euler = [np.zeros(3) for _ in range(6)]
+        self.CurrentEulerAngles = np.zeros(3)
 
         # > Anchor quaternions from calibration (Does not change after calibration)
         self.palmQuat_Calibrated = np.array([0, 0, 0, 1], dtype=np.float64)
@@ -138,6 +139,8 @@ class Hand:
         Updates internal calibration state.
         """
 
+        self._resetAllSmoothing()
+
         # === EXTRACT ACCEL DATA ===
         # > Extract average accelerometer data for palm and fingers for flip detection in fingers and palm
         self.palmAcc_Flat, self.fingerAcc_Flat = self._extract_accel(flatSamples) 
@@ -147,10 +150,15 @@ class Hand:
         
         # self.calibrationBetaTuningLive(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
 
+        # === SET FILTER PARAMETERS FOR LIVE RUNNING ===
         self.madgBeta = 0.85
-        self.quatAlpha = 0.95
-        self.rawSmoothingMethod = 'savgol'
+
+        # === SET EULER SMOOTHING PARAMETERS FOR LIVE RUNNING ===
         self.quatSmoothingMethod = 'savgol'
+        self.quatAlpha = 0.95
+
+        # === SET RAW SENSOR SMOOTHING PARAMETERS FOR LIVE RUNNING ===
+        self.rawSmoothingMethod = 'savgol'
         self.accelAlpha = 0.8
         self.magAlpha = 0.88
         self.gyroAlpha = 0.93
@@ -293,14 +301,18 @@ class Hand:
     # * Update Madgwick filters with new sensor data.
         # | Unwraps incoming data packets and updates filters for palm and fingers.
     def _processFrame(self, frame, runtype="Normal"):
+       
+        frame = np.array(frame)
+
         try:
-            P, fingers = self._unwrapFrame(frame)
+            smoothedFrame = self._smoothRawData(frame)
+            P, fingers = self._unwrapFrame(smoothedFrame)
+            
             if np.any(np.isnan(P)) or np.all(P == 0):
                 if self.debug:
                     print("Invalid palm data")
                 return
 
-            # self._smoothRawData(P, fingers)
             self._updateMadgwick(P, fingers)
 
         except Exception as e:
@@ -322,13 +334,28 @@ class Hand:
             [ax, ay, az, gx, gy, gz],  # F5 (thumb)
         ]
         """
-
-        frame = np.array(frame)
+        
         P = frame[0:9]
-        # fingers = frame[9:].reshape(5, 6)
-        fingers = np.zeros((5, 6))
+        fingers = frame[9:].reshape(5, 6)
 
         return P, fingers
+    
+    def _smoothRawData(self, frame):
+        if self.rawSmoothingMethod == 'ema':
+            smoothedFrame = self._smoothWithEMA(frame)
+        elif self.rawSmoothingMethod == 'kalman':
+            smoothedFrame = self._smoothWithKalman(frame)
+        elif self.rawSmoothingMethod == 'savgol':
+            smoothedFrame = self._smoothWithSavgol(frame)
+        elif self.rawSmoothingMethod == 'gaussian':
+            smoothedFrame = self._smoothWithGaussian(frame)
+        elif self.rawSmoothingMethod == 'median':
+            smoothedFrame = self._smoothWithMedian(frame)
+        else:
+            raise ValueError(f"Unknown raw smoothing method: {self.rawSmoothingMethod}")
+
+        return smoothedFrame
+
         
 # endregion
 
@@ -513,14 +540,14 @@ class Hand:
     # --------------------------------------------------------
     # * Convert Madgwick quaternions to Euler angles with smoothing and deadband.
     def _quatsToEulers(self):
-        eulers = [None] * 6
+        eulers = np.zeros((6, 3))  # 6 sets of Euler angles
         try:
             # > Compute palm Euler angles
             eulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YZX', degrees=False) # YZX from URDF axis definitions - rot about Y, then Z, then X
 
             # > Apply smoothing and deadband
             self._smoothEulers(eulers)
-            print(f"Palm Euler Angles (rad): {self.CurrentEulerAngles[0]}")
+            # print(f"Palm Euler Angles (rad): {self.CurrentEulerAngles[0]}")
 
         except Exception as e:
             if self.debug:
@@ -1356,296 +1383,453 @@ class Hand:
     # --------------------------------------------------------
     
     # * Initialize live smoothing state variables
-    def _initLiveSmoothing(self):
-        """Initialize live smoothing state variables"""
-        if not hasattr(self, '_live_smoothing_initialized') or not self._live_smoothing_initialized:
-            # EMA state
-            self._ema_prev = None
+    def _initLiveSmoothing(self, data_type='default'):
+        """
+        Initialize live smoothing state variables for a specific data type
+        
+        Parameters:
+            data_type: str, identifier for the data type ('raw_sensors', 'euler_angles', 'default')
+        """
+        if not hasattr(self, '_live_smoothing_states'):
+            self._live_smoothing_states = {}
             
-            # Kalman filter state  
-            self._kalman_state = None
-            self._kalman_covariance = None
-            
-            # Savitzky-Golay buffer
-            self._savgol_buffer = None
-            self._savgol_buffer_size = 11  # Default window size
-            
-            # Gaussian filter buffer
-            self._gaussian_buffer = None
-            self._gaussian_buffer_size = 15  # Default buffer size
-            
-            # Median filter buffer
-            self._median_buffer = None
-            self._median_buffer_size = 7  # Default window size
-            
-            self._live_smoothing_initialized = True
+        if data_type not in self._live_smoothing_states:
+            self._live_smoothing_states[data_type] = {
+                # EMA state
+                'ema_prev': None,
+                
+                # Kalman filter state  
+                'kalman_state': None,
+                'kalman_covariance': None,
+                
+                # Savitzky-Golay buffer
+                'savgol_buffer': None,
+                'savgol_buffer_size': 11,  # Default window size
+                
+                # Gaussian filter buffer
+                'gaussian_buffer': None,
+                'gaussian_buffer_size': 15,  # Default buffer size
+                
+                # Median filter buffer
+                'median_buffer': None,
+                'median_buffer_size': 7,  # Default window size
+            }
 
     # * Reset live smoothing state variables
-    def _resetLiveSmoothing(self):
-        """Reset all live smoothing state variables"""
-        self._ema_prev = None
-        self._kalman_state = None
-        self._kalman_covariance = None
-        self._savgol_buffer = None
-        self._gaussian_buffer = None
-        self._median_buffer = None
-        if hasattr(self, '_live_smoothing_initialized'):
-            del self._live_smoothing_initialized
+    def _resetLiveSmoothing(self, data_type=None):
+        """
+        Reset live smoothing state variables
+        
+        Parameters:
+            data_type: str, specific data type to reset, or None to reset all
+        """
+        if not hasattr(self, '_live_smoothing_states'):
+            return
+            
+        if data_type is None:
+            # Reset all data types
+            self._live_smoothing_states = {}
+        else:
+            # Reset specific data type
+            if data_type in self._live_smoothing_states:
+                del self._live_smoothing_states[data_type]
+    
+    def _resetRawSensorSmoothing(self):
+        """Reset smoothing state for raw sensor data."""
+        self._resetLiveSmoothing('raw_sensors')
+        
+    def _resetEulerAngleSmoothing(self):
+        """Reset smoothing state for Euler angle data."""
+        self._resetLiveSmoothing('euler_angles')
+        
+    def _resetAllSmoothing(self):
+        """Reset all smoothing states."""
+        self._resetLiveSmoothing(None)
+
+    # * Convenience methods for different data types
+    def smoothRawSensorData(self, raw_sensor_data, method=None, alpha=None):
+        """
+        Smooth incoming raw sensor data (accel, gyro, mag for palm + 5 fingers).
+        
+        Parameters:
+            raw_sensor_data: np.array of shape (39,) - raw sensor values
+            method: smoothing method or None for default
+            alpha: smoothing parameter or None for default
+            
+        Returns:
+            smoothed_data: np.array of shape (39,)
+        """
+        return self._applyLiveSmoothing(raw_sensor_data, method, alpha, 'raw_sensors')
+    
+    def smoothEulerAngles(self, euler_angles, method=None, alpha=None):
+        """
+        Smooth computed Euler angles (3 angles × 6 sensors).
+        
+        Parameters:
+            euler_angles: np.array of shape (6, 3) or (3,) - Euler angles for palm + 5 fingers
+            method: smoothing method or None for default
+            alpha: smoothing parameter or None for default
+            
+        Returns:
+            smoothed_data: np.array of same shape as input
+        """
+        return self._applyLiveSmoothing(euler_angles, method, alpha, 'euler_angles')
+    
+    def resetRawSensorSmoothing(self):
+        """Reset smoothing state for raw sensor data."""
+        self._resetLiveSmoothing('raw_sensors')
+        
+    def resetEulerAngleSmoothing(self):
+        """Reset smoothing state for Euler angle data."""
+        self._resetLiveSmoothing('euler_angles')
+        
+    def resetAllSmoothing(self):
+        """Reset all smoothing states."""
+        self._resetLiveSmoothing(None)
 
     # * Exponential Moving Average (EMA) smoothing applied to live incoming data
-    def _smoothWithEMA(self, new_data, alpha=None):
+    def _smoothWithEMA(self, new_data, alpha=None, data_type='default'):
         """
         Apply EMA smoothing to live incoming data.
         
         Parameters:
-            new_data: np.array of shape (n,) - new data point(s)
+            new_data: np.array of shape (n,) or (m, n) - new data point(s)
             alpha: smoothing factor, uses self.quatAlpha if None
+            data_type: str, identifier for data type ('raw_sensors', 'euler_angles', 'default')
             
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._initLiveSmoothing()
+        self._initLiveSmoothing(data_type)
         
         if alpha is None:
             alpha = self.quatAlpha
             
+        # Handle both 1D and 2D input data
+        new_data = np.asarray(new_data)
+        
+        # If input is 2D (e.g., 6x3 for 6 sets of Euler angles), process each row separately
+        if new_data.ndim == 2:
+            smoothed_result = np.zeros_like(new_data)
+            for i in range(new_data.shape[0]):
+                # Process each row (e.g., each set of Euler angles)
+                smoothed_result[i] = self._smoothWithEMA(new_data[i], alpha, data_type)
+            return smoothed_result
+        
+        # For 1D data, ensure it's at least 1D
         new_data = np.atleast_1d(new_data)
         
-        if self._ema_prev is None:
+        # Get state for this data type
+        state = self._live_smoothing_states[data_type]
+        
+        if state['ema_prev'] is None:
             # Initialize with first data point
-            self._ema_prev = new_data.copy()
+            state['ema_prev'] = new_data.copy()
             return new_data.copy()
         
         # Apply EMA: smoothed = alpha * new + (1 - alpha) * prev
-        smoothed = alpha * new_data + (1 - alpha) * self._ema_prev
-        self._ema_prev = smoothed.copy()
+        smoothed = alpha * new_data + (1 - alpha) * state['ema_prev']
+        state['ema_prev'] = smoothed.copy()
         
         return smoothed
 
     # * 1D Kalman filter applied to live incoming data
-    def _smoothWithKalman(self, new_data, alpha=None):
+    def _smoothWithKalman(self, new_data, alpha=None, data_type='default'):
         """
         Apply 1D Kalman filter to live incoming data.
         
         Parameters:
-            new_data: np.array of shape (n,) - new data point(s)
+            new_data: np.array of shape (n,) or (m, n) - new data point(s)
             alpha: controls noise ratio, uses self.quatAlpha if None
+            data_type: str, identifier for data type ('raw_sensors', 'euler_angles', 'default')
             
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._initLiveSmoothing()
+        self._initLiveSmoothing(data_type)
         
         if alpha is None:
             alpha = self.quatAlpha
             
+        # Handle both 1D and 2D input data
+        new_data = np.asarray(new_data)
+        
+        # If input is 2D (e.g., 6x3 for 6 sets of Euler angles), process each row separately
+        if new_data.ndim == 2:
+            smoothed_result = np.zeros_like(new_data)
+            for i in range(new_data.shape[0]):
+                # Process each row (e.g., each set of Euler angles)
+                smoothed_result[i] = self._smoothWithKalman(new_data[i], alpha, data_type)
+            return smoothed_result
+        
+        # For 1D data, ensure it's at least 1D
         new_data = np.atleast_1d(new_data)
+        
+        # Get state for this data type
+        state = self._live_smoothing_states[data_type]
         
         # Process noise and measurement noise
         Q = (1 - alpha) * 0.1  # Process noise
         R = alpha * 0.1        # Measurement noise
         
-        if self._kalman_state is None:
+        if state['kalman_state'] is None:
             # Initialize Kalman filter
-            self._kalman_state = new_data.copy()
-            self._kalman_covariance = np.ones_like(new_data)
+            state['kalman_state'] = new_data.copy()
+            state['kalman_covariance'] = np.ones_like(new_data)
             return new_data.copy()
         
         # Predict step
-        predicted_state = self._kalman_state
-        predicted_covariance = self._kalman_covariance + Q
+        predicted_state = state['kalman_state']
+        predicted_covariance = state['kalman_covariance'] + Q
         
         # Update step
         kalman_gain = predicted_covariance / (predicted_covariance + R)
-        self._kalman_state = predicted_state + kalman_gain * (new_data - predicted_state)
-        self._kalman_covariance = (1 - kalman_gain) * predicted_covariance
+        state['kalman_state'] = predicted_state + kalman_gain * (new_data - predicted_state)
+        state['kalman_covariance'] = (1 - kalman_gain) * predicted_covariance
         
-        return self._kalman_state.copy()
+        return state['kalman_state'].copy()
 
     # * Savitzky-Golay filter applied to live incoming data
-    def _smoothWithSavgol(self, new_data, alpha=None):
+    def _smoothWithSavgol(self, new_data, alpha=None, data_type='default'):
         """
         Apply Savitzky-Golay filter to live incoming data using a sliding buffer.
         
         Parameters:
-            new_data: np.array of shape (n,) - new data point(s)  
+            new_data: np.array of shape (n,) or (m, n) - new data point(s)  
             alpha: controls window size, uses self.quatAlpha if None
+            data_type: str, identifier for data type ('raw_sensors', 'euler_angles', 'default')
             
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._initLiveSmoothing()
+        self._initLiveSmoothing(data_type)
         
         if alpha is None:
             alpha = self.quatAlpha
             
+        # Handle both 1D and 2D input data
+        new_data = np.asarray(new_data)
+        
+        # If input is 2D (e.g., 6x3 for 6 sets of Euler angles), process each row separately
+        if new_data.ndim == 2:
+            smoothed_result = np.zeros_like(new_data)
+            for i in range(new_data.shape[0]):
+                # Process each row (e.g., each set of Euler angles)
+                smoothed_result[i] = self._smoothWithSavgol(new_data[i], alpha, data_type)
+            return smoothed_result
+        
+        # For 1D data, ensure it's at least 1D
         new_data = np.atleast_1d(new_data)
+        
+        # Get state for this data type
+        state = self._live_smoothing_states[data_type]
         
         # Adjust buffer size based on alpha
         buffer_size = max(5, int((1 - alpha) * 20) + 5)
         if buffer_size % 2 == 0:
             buffer_size += 1  # Must be odd
         
-        if self._savgol_buffer is None:
-            # Initialize buffer
-            self._savgol_buffer_size = buffer_size
-            self._savgol_buffer = np.zeros((buffer_size, len(new_data)))
-            self._savgol_buffer[0] = new_data
+        if state['savgol_buffer'] is None:
+            # Initialize buffer - shape is (buffer_size, data_length)
+            state['savgol_buffer_size'] = buffer_size
+            state['savgol_buffer'] = np.zeros((buffer_size, len(new_data)))
+            state['savgol_buffer'][0] = new_data
             return new_data.copy()
         
         # Update buffer size if needed
-        if buffer_size != self._savgol_buffer_size:
-            old_buffer = self._savgol_buffer
-            self._savgol_buffer_size = buffer_size
-            self._savgol_buffer = np.zeros((buffer_size, len(new_data)))
+        if buffer_size != state['savgol_buffer_size'] or state['savgol_buffer'].shape[1] != len(new_data):
+            old_buffer = state['savgol_buffer']
+            state['savgol_buffer_size'] = buffer_size
+            state['savgol_buffer'] = np.zeros((buffer_size, len(new_data)))
             # Copy as much old data as possible
-            copy_size = min(buffer_size - 1, old_buffer.shape[0])
-            if copy_size > 0:
-                self._savgol_buffer[-copy_size:] = old_buffer[-copy_size:]
+            if old_buffer is not None and old_buffer.shape[1] == len(new_data):
+                copy_size = min(buffer_size - 1, old_buffer.shape[0])
+                if copy_size > 0:
+                    state['savgol_buffer'][-copy_size:] = old_buffer[-copy_size:]
         
         # Add new data to buffer (shift and add)
-        self._savgol_buffer[:-1] = self._savgol_buffer[1:]
-        self._savgol_buffer[-1] = new_data
+        state['savgol_buffer'][:-1] = state['savgol_buffer'][1:]
+        state['savgol_buffer'][-1] = new_data
         
         try:
             from scipy.signal import savgol_filter
-            # Apply Savitzky-Golay filter to the center point
-            if len(self._savgol_buffer) >= 5:
-                smoothed_column = np.zeros(len(new_data))
+            # Apply Savitzky-Golay filter to each column independently
+            if state['savgol_buffer'].shape[0] >= 5:
+                smoothed_result = np.zeros(len(new_data))
+                polyorder = min(2, state['savgol_buffer'].shape[0] - 1)  # Ensure polyorder < window_length
+                
                 for i in range(len(new_data)):
-                    column_data = self._savgol_buffer[:, i]
-                    smoothed_data = savgol_filter(column_data, len(column_data), polyorder=2)
-                    # Return the middle (most recent) value
-                    smoothed_column[i] = smoothed_data[-1]
-                return smoothed_column
+                    column_data = state['savgol_buffer'][:, i]
+                    # Apply Savgol filter with appropriate parameters
+                    smoothed_data = savgol_filter(column_data, state['savgol_buffer'].shape[0], 
+                                                polyorder=polyorder, mode='interp')
+                    # Return the most recent (last) smoothed value
+                    smoothed_result[i] = smoothed_data[-1]
+                return smoothed_result
             else:
                 # Not enough data yet, return EMA
-                return self._smoothWithEMA(new_data, alpha)
-        except ImportError:
+                return self._smoothWithEMA(new_data, alpha, data_type)
+        except Exception as e:
+            print(f"Savgol filter failed: {e}, using EMA fallback")
             # Fallback to EMA
-            return self._smoothWithEMA(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha, data_type)
 
     # * Gaussian filter applied to live incoming data
-    def _smoothWithGaussian(self, new_data, alpha=None):
+    def _smoothWithGaussian(self, new_data, alpha=None, data_type='default'):
         """
         Apply Gaussian filter to live incoming data using a sliding buffer.
         
         Parameters:
-            new_data: np.array of shape (n,) - new data point(s)
+            new_data: np.array of shape (n,) or (m, n) - new data point(s)
             alpha: controls smoothing strength, uses self.quatAlpha if None
+            data_type: str, identifier for data type ('raw_sensors', 'euler_angles', 'default')
             
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._initLiveSmoothing()
+        self._initLiveSmoothing(data_type)
         
         if alpha is None:
             alpha = self.quatAlpha
             
+        # Handle both 1D and 2D input data
+        new_data = np.asarray(new_data)
+        
+        # If input is 2D (e.g., 6x3 for 6 sets of Euler angles), process each row separately
+        if new_data.ndim == 2:
+            smoothed_result = np.zeros_like(new_data)
+            for i in range(new_data.shape[0]):
+                # Process each row (e.g., each set of Euler angles)
+                smoothed_result[i] = self._smoothWithGaussian(new_data[i], alpha, data_type)
+            return smoothed_result
+        
+        # For 1D data, ensure it's at least 1D
         new_data = np.atleast_1d(new_data)
+        
+        # Get state for this data type
+        state = self._live_smoothing_states[data_type]
         
         # Buffer size and sigma based on alpha
         buffer_size = max(10, int((1 - alpha) * 30) + 5)
         sigma = (1 - alpha) * 3
         
-        if self._gaussian_buffer is None:
+        if state['gaussian_buffer'] is None:
             # Initialize buffer
-            self._gaussian_buffer_size = buffer_size
-            self._gaussian_buffer = np.zeros((buffer_size, len(new_data)))
-            self._gaussian_buffer[0] = new_data
+            state['gaussian_buffer_size'] = buffer_size
+            state['gaussian_buffer'] = np.zeros((buffer_size, len(new_data)))
+            state['gaussian_buffer'][0] = new_data
             return new_data.copy()
         
         # Update buffer size if needed
-        if buffer_size != self._gaussian_buffer_size:
-            old_buffer = self._gaussian_buffer
-            self._gaussian_buffer_size = buffer_size
-            self._gaussian_buffer = np.zeros((buffer_size, len(new_data)))
-            copy_size = min(buffer_size - 1, old_buffer.shape[0])
-            if copy_size > 0:
-                self._gaussian_buffer[-copy_size:] = old_buffer[-copy_size:]
+        if buffer_size != state['gaussian_buffer_size'] or state['gaussian_buffer'].shape[1] != len(new_data):
+            old_buffer = state['gaussian_buffer']
+            state['gaussian_buffer_size'] = buffer_size
+            state['gaussian_buffer'] = np.zeros((buffer_size, len(new_data)))
+            if old_buffer is not None and old_buffer.shape[1] == len(new_data):
+                copy_size = min(buffer_size - 1, old_buffer.shape[0])
+                if copy_size > 0:
+                    state['gaussian_buffer'][-copy_size:] = old_buffer[-copy_size:]
         
         # Add new data to buffer
-        self._gaussian_buffer[:-1] = self._gaussian_buffer[1:]
-        self._gaussian_buffer[-1] = new_data
+        state['gaussian_buffer'][:-1] = state['gaussian_buffer'][1:]
+        state['gaussian_buffer'][-1] = new_data
         
         try:
             from scipy.ndimage import gaussian_filter1d
             # Apply Gaussian filter to each column
             smoothed_column = np.zeros(len(new_data))
             for i in range(len(new_data)):
-                column_data = self._gaussian_buffer[:, i]
+                column_data = state['gaussian_buffer'][:, i]
                 smoothed_data = gaussian_filter1d(column_data, sigma=sigma)
                 smoothed_column[i] = smoothed_data[-1]  # Most recent value
             return smoothed_column
         except ImportError:
-            return self._smoothWithEMA(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha, data_type)
 
     # * Median filter followed by EMA smoothing live incoming data
-    def _smoothWithMedian(self, new_data, alpha=None):
+    def _smoothWithMedian(self, new_data, alpha=None, data_type='default'):
         """
         Apply median filter followed by EMA to live incoming data.
         
         Parameters:
-            new_data: np.array of shape (n,) - new data point(s)
+            new_data: np.array of shape (n,) or (m, n) - new data point(s)
             alpha: controls filter parameters, uses self.quatAlpha if None
+            data_type: str, identifier for data type ('raw_sensors', 'euler_angles', 'default')
             
         Returns:
             smoothed_data: np.array of same shape as new_data
         """
-        self._initLiveSmoothing()
+        self._initLiveSmoothing(data_type)
         
         if alpha is None:
             alpha = self.quatAlpha
             
+        # Handle both 1D and 2D input data
+        new_data = np.asarray(new_data)
+        
+        # If input is 2D (e.g., 6x3 for 6 sets of Euler angles), process each row separately
+        if new_data.ndim == 2:
+            smoothed_result = np.zeros_like(new_data)
+            for i in range(new_data.shape[0]):
+                # Process each row (e.g., each set of Euler angles)
+                smoothed_result[i] = self._smoothWithMedian(new_data[i], alpha, data_type)
+            return smoothed_result
+        
+        # For 1D data, ensure it's at least 1D
         new_data = np.atleast_1d(new_data)
+        
+        # Get state for this data type
+        state = self._live_smoothing_states[data_type]
         
         # Buffer size based on alpha
         buffer_size = max(3, int((1 - alpha) * 15) + 3)
         if buffer_size % 2 == 0:
             buffer_size += 1
         
-        if self._median_buffer is None:
+        if state['median_buffer'] is None:
             # Initialize buffer
-            self._median_buffer_size = buffer_size
-            self._median_buffer = np.zeros((buffer_size, len(new_data)))
-            self._median_buffer[0] = new_data
+            state['median_buffer_size'] = buffer_size
+            state['median_buffer'] = np.zeros((buffer_size, len(new_data)))
+            state['median_buffer'][0] = new_data
             return new_data.copy()
         
         # Update buffer size if needed
-        if buffer_size != self._median_buffer_size:
-            old_buffer = self._median_buffer
-            self._median_buffer_size = buffer_size
-            self._median_buffer = np.zeros((buffer_size, len(new_data)))
-            copy_size = min(buffer_size - 1, old_buffer.shape[0])
-            if copy_size > 0:
-                self._median_buffer[-copy_size:] = old_buffer[-copy_size:]
+        if buffer_size != state['median_buffer_size'] or state['median_buffer'].shape[1] != len(new_data):
+            old_buffer = state['median_buffer']
+            state['median_buffer_size'] = buffer_size
+            state['median_buffer'] = np.zeros((buffer_size, len(new_data)))
+            if old_buffer is not None and old_buffer.shape[1] == len(new_data):
+                copy_size = min(buffer_size - 1, old_buffer.shape[0])
+                if copy_size > 0:
+                    state['median_buffer'][-copy_size:] = old_buffer[-copy_size:]
         
         # Add new data to buffer
-        self._median_buffer[:-1] = self._median_buffer[1:]
-        self._median_buffer[-1] = new_data
+        state['median_buffer'][:-1] = state['median_buffer'][1:]
+        state['median_buffer'][-1] = new_data
         
         try:
             # Apply median filter to each column
             median_filtered = np.zeros(len(new_data))
             for i in range(len(new_data)):
-                column_data = self._median_buffer[:, i]
+                column_data = state['median_buffer'][:, i]
                 median_filtered[i] = np.median(column_data)
             
             # Then apply EMA to the median-filtered result
-            return self._smoothWithEMA(median_filtered, alpha)
+            return self._smoothWithEMA(median_filtered, alpha, data_type)
         except Exception:
-            return self._smoothWithEMA(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha, data_type)
 
     # * General method to apply selected live smoothing method
-    def _applyLiveSmoothing(self, new_data, method=None, alpha=None):
+    def _applyLiveSmoothing(self, new_data, method=None, alpha=None, data_type='default'):
         """
         Apply the specified smoothing method to live incoming data.
         
         Parameters:
-            new_data: np.array of shape (n,) - new data point(s)
+            new_data: np.array of shape (n,) or (m, n) - new data point(s)
             method: str, one of ['ema', 'kalman', 'savgol', 'gaussian', 'median'] 
                    or None to use self.quatSmoothingMethod
             alpha: smoothing parameter or None to use self.quatAlpha
+            data_type: str, identifier for data type ('raw_sensors', 'euler_angles', 'default')
             
         Returns:
             smoothed_data: np.array of same shape as new_data
@@ -1654,18 +1838,18 @@ class Hand:
             method = self.quatSmoothingMethod
             
         if method == 'ema':
-            return self._smoothWithEMA(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha, data_type)
         elif method == 'kalman':
-            return self._smoothWithKalman(new_data, alpha)
+            return self._smoothWithKalman(new_data, alpha, data_type)
         elif method == 'savgol':
-            return self._smoothWithSavgol(new_data, alpha)
+            return self._smoothWithSavgol(new_data, alpha, data_type)
         elif method == 'gaussian':
-            return self._smoothWithGaussian(new_data, alpha)
+            return self._smoothWithGaussian(new_data, alpha, data_type)
         elif method == 'median':
-            return self._smoothWithMedian(new_data, alpha)
+            return self._smoothWithMedian(new_data, alpha, data_type)
         else:
             print(f"Warning: Unknown smoothing method '{method}', using EMA")
-            return self._smoothWithEMA(new_data, alpha)
+            return self._smoothWithEMA(new_data, alpha, data_type)
 
 # endregion
 
