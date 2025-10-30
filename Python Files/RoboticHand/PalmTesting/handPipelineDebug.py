@@ -26,10 +26,18 @@ async def calibrate_position(prompt, command, num_samples):
 
     samples = []
     timestamps = []
-    print(f"Collecting {num_samples} samples...")
+
+    if command == "CALIB1":
+        print(f"Starting sensors...")
+    else:
+        print(f"Collecting {num_samples} samples...")
     
     for i in range(num_samples):
         frame = await get_full_hand_frame_async()
+        
+        if command == "CALIB1":
+            print(f"Collecting {num_samples} samples...")
+
         samples.append(frame)
         timestamps.append(time.perf_counter())
         

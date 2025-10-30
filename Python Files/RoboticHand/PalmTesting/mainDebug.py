@@ -931,7 +931,7 @@ async def main():
     # 'liveSimulation' = live robotic hand simulation with optional data recording
     # 'plotLiveData' = plot previously recorded live simulation data
     # 'createTestData' = create synthetic test data for plotting demo
-    mode = 'liveSimulation'  # Change this to any of the available modes
+    mode = 'plotLiveData'  # Change this to any of the available modes
     
     # Only ask for input in modes that need it
     if mode in ['recordCalibAndMotion', 'recordAndPlotRaw', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky', 'liveSimulation']:
@@ -1289,45 +1289,17 @@ async def main():
         p.connect(p.GUI) # Open simulation with GUI
         p.setAdditionalSearchPath(pybullet_data.getDataPath()) # To load other files from pybullet_data
         robot = p.loadURDF(urdf_path, useFixedBase=True)
-
-        # Ask user if they want to record live data
-        try:
-            record_response = await asyncio.to_thread(input, "Record live data to CSV? (y/n): ")
-            recordLive = record_response.strip().lower().startswith('y')
-        except (EOFError, KeyboardInterrupt):
-            print("No input provided, defaulting to record live data: Yes")
-            recordLive = True  # Default to recording if no input
-        
-        # Initialize recording data structures if needed
-        live_data_records = [] if recordLive else None
         
         # 1. Connect BLE
         if not await connect_ble():
             return
         
         # 3. Run calibration
-        try:
-            hand = await run_calibration(hand, samplesToTake) # New data
-        except (EOFError, KeyboardInterrupt) as e:
-            print(f"Calibration interrupted ({type(e).__name__}), using default calibration")
-            # Continue with default calibration or load from file
-            from handPipelineDebug import load_calibration_from_csv
-            try:
-                hand = load_calibration_from_csv(hand, snip=samplesToTake)
-                print("Loaded existing calibration from CSV")
-            except Exception as calib_e:
-                print(f"Could not load existing calibration: {calib_e}")
-                print("Continuing without calibration")
-                hand.calibrated = False
+        hand = await run_calibration(hand, samplesToTake) # New data
 
-        print("Ready for live data capture.")
-        if recordLive:
-            print("Live data recording is ENABLED - all sensor data will be saved.")
-        try:
-            await asyncio.to_thread(input, "Press Enter to start...")  # non-blocking input
-        except (EOFError, KeyboardInterrupt):
-            print("Auto-starting simulation...")  # Continue without waiting for input
-
+        print("Ready to start live simulation.")
+        await asyncio.to_thread(input, "Press Enter to START to continue...")
+        
         await send_command("POLL")
 
         frame_times = collections.deque(maxlen=100)
@@ -1362,65 +1334,7 @@ async def main():
                     
                     last_frame_time = now
                     
-                    # > Record live data if enabled
-                    if recordLive:
-                        # Get raw sensor data (incoming)
-                        raw_sensor_data = np.array(frame)
-                        
-                        # Process frame to get smoothed sensor data and update quaternions
-                        # We need to manually do what _processFrame does to capture intermediate data
-                        try:
-                            # Get smoothed sensor data using the hand's smoothing
-                            smoothed_sensor_data = hand.smoothRawSensorData(raw_sensor_data)
-                            
-                            # Manually process the smoothed frame to get quaternions
-                            P, fingers = hand._unwrapFrame(smoothed_sensor_data)
-                            
-                            # Store old quaternion to compare
-                            old_palm_quat = hand.palmQuat_WorldFrame.copy() if hasattr(hand, 'palmQuat_WorldFrame') else np.array([0, 0, 0, 1])
-                            
-                            # Update Madgwick with smoothed data
-                            if not (np.any(np.isnan(P)) or np.all(P == 0)):
-                                hand._updateMadgwick(P, fingers)
-                            
-                            # Get euler angles - only if calibrated
-                            if hand.calibrated:
-                                # _quatsToEulers() doesn't return anything, it sets CurrentEulerAngles
-                                hand._quatsToEulers()  # This updates hand.CurrentEulerAngles
-                                
-                                # Check if CurrentEulerAngles exists and has valid data
-                                if (hasattr(hand, 'CurrentEulerAngles') and hand.CurrentEulerAngles is not None and 
-                                    len(hand.CurrentEulerAngles) > 0 and hand.CurrentEulerAngles[0] is not None):
-                                    raw_euler_angles = np.array(hand.CurrentEulerAngles[0])  # Get palm euler angles
-                                else:
-                                    # Fallback to zero angles if not available
-                                    raw_euler_angles = np.zeros(3)
-                            else:
-                                # Not calibrated yet, use zero angles
-                                raw_euler_angles = np.zeros(3)
-                            
-                            # Get smoothed euler angles
-                            smoothed_euler_angles = hand.smoothEulerAngles(np.array(raw_euler_angles))
-                            
-                            # Create record: [time, raw_sensors(39), smoothed_sensors(39), raw_euler(3), smoothed_euler(3)]
-                            record = [relative_time] + raw_sensor_data.tolist() + smoothed_sensor_data.tolist() + raw_euler_angles.tolist() + smoothed_euler_angles.tolist()
-                            live_data_records.append(record)
-                            
-                        except Exception as e:
-                            if counter <= 10:  # Only print first few errors to avoid spam
-                                print(f"Recording error at frame {counter}: {e}")
-                                print(f"  - Calibrated: {hand.calibrated}")
-                                print(f"  - Has CurrentEulerAngles: {hasattr(hand, 'CurrentEulerAngles')}")
-                            elif counter == 11:
-                                print("Suppressing further recording error messages...")
-                            # Fallback processing
-                            hand._processFrame(frame)
-                        
-                        # Get joint angles for simulation
-                        joint_angles = hand._computePalmJointAngles(alpha=0.3) if hand.calibrated else hand._fallbackJointMapping()
-                    else:
-                        # > Process frame and set joint angles in simulation (normal path)
-                        joint_angles = hand.frame_to_joint_angles(frame)
+                    joint_angles = hand.frame_to_joint_angles(frame)
                     
                     set_hand_joint_angles(joint_angles, robot)
 
@@ -1432,147 +1346,16 @@ async def main():
             print(f"Stopping simulation ({type(e).__name__}: {e}).")
         
         finally:
-            await _save_simulation_data(hand, currentSimFrames, currentSimTimes, recordLive, live_data_records)
             await disconnect_ble()
-            p.disconnect()
-                
-
-
+            hand.saveSmoothedDataToCSV('current_simulation_data.csv')
+            p.disconnect()    
+    
     elif mode == 'plotLiveData': # Plot previously recorded live simulation data
-        # Prioritize actual live simulation data files over test files
-        import glob
-        
-        # First search for actual live simulation data files (with timestamps)
-        search_patterns = [
-            "live_simulation_data_*.csv",  # Current directory
-            "PalmTesting/live_simulation_data_*.csv",  # PalmTesting subdirectory
-            "../live_simulation_data_*.csv",  # Parent directory
-            "h:/Y4 S2/Skripsie/SkripsieCode/Python Files/RoboticHand/live_simulation_data_*.csv",  # Full path
-            "h:/Y4 S2/Skripsie/SkripsieCode/Python Files/RoboticHand/PalmTesting/live_simulation_data_*.csv"  # Full path to PalmTesting
-        ]
-        
-        all_files = []
-        print("Searching for live simulation data files...")
-        print(f"Current working directory: {os.getcwd()}")
-        
-        for pattern in search_patterns:
-            files = glob.glob(pattern)
-            if files:
-                print(f"Found {len(files)} live data files with pattern: {pattern}")
-                all_files.extend(files)
-        
-        if all_files:
-            # Remove duplicates and get most recent live data file
-            unique_files = list(set(all_files))
-            csv_file = max(unique_files, key=lambda x: os.path.getctime(x))
-            print(f"Using most recent live data file: {csv_file}")
-        else:
-            # If no live data files found, fall back to test file
-            print("No live simulation data files found.")
-            test_file = "test_live_simulation_data.csv"
-            if os.path.exists(test_file):
-                csv_file = test_file
-                print(f"Falling back to test file: {csv_file}")
-            else:
-                print("No test file found either.")
-                print("Available CSV files in current directory:")
-                all_csv = glob.glob("*.csv")
-                if all_csv:
-                    for f in all_csv[:10]:  # Show first 10 CSV files
-                        print(f"  - {f}")
-                    if len(all_csv) > 10:
-                        print(f"  ... and {len(all_csv) - 10} more")
-                else:
-                    print("  No CSV files found")
-                
-                # Ask user to specify a file
-                csv_file = await asyncio.to_thread(input, "Enter full path to CSV file (or 'cancel' to exit): ")
-                if csv_file.strip().lower() == 'cancel':
-                    return
-                csv_file = csv_file.strip()
-        
-        if csv_file and os.path.exists(csv_file):
-            plot_live_simulation_data(csv_file)
-        else:
-            print(f"File not found: {csv_file}")
-            return
-
-    elif mode == 'createTestData': # Create test data for plotting
-        print("Creating test live simulation data file...")
-        import csv
-        import math
-        
-        filename = "test_live_simulation_data.csv"
-        
-        # Create header
-        header = ['Time'] + \
-                [f'Raw_Sensor_{i}' for i in range(39)] + \
-                [f'Smoothed_Sensor_{i}' for i in range(39)] + \
-                ['Raw_Euler_Roll', 'Raw_Euler_Pitch', 'Raw_Euler_Yaw'] + \
-                ['Smoothed_Euler_Roll', 'Smoothed_Euler_Pitch', 'Smoothed_Euler_Yaw']
-        
-        # Generate test data (500 samples over 10 seconds)
-        test_data = []
-        for i in range(500):
-            t = i * 0.02  # 50 Hz sample rate
-            
-            # Generate synthetic sensor data with some noise and trends
-            raw_sensors = []
-            smoothed_sensors = []
-            
-            for j in range(39):
-                # Different patterns for different sensors
-                if j < 3:  # Accelerometer
-                    base_val = math.sin(t * 0.5 + j) * 0.5
-                    noise = (np.random.random() - 0.5) * 0.2
-                    raw = base_val + noise
-                    smoothed = base_val + noise * 0.3  # Less noise
-                elif j < 6:  # Gyroscope  
-                    base_val = math.cos(t * 0.3 + j) * 50
-                    noise = (np.random.random() - 0.5) * 20
-                    raw = base_val + noise
-                    smoothed = base_val + noise * 0.4
-                elif j < 9:  # Magnetometer
-                    base_val = math.sin(t * 0.1 + j) * 30
-                    noise = (np.random.random() - 0.5) * 10
-                    raw = base_val + noise
-                    smoothed = base_val + noise * 0.5
-                else:  # Finger sensors
-                    base_val = math.sin(t * 0.2 + j * 0.1) * 2
-                    noise = (np.random.random() - 0.5) * 0.5
-                    raw = base_val + noise
-                    smoothed = base_val + noise * 0.6
-                
-                raw_sensors.append(raw)
-                smoothed_sensors.append(smoothed)
-            
-            # Generate Euler angles
-            raw_roll = math.sin(t * 0.4) * 30 + (np.random.random() - 0.5) * 10
-            raw_pitch = math.cos(t * 0.3) * 20 + (np.random.random() - 0.5) * 8
-            raw_yaw = math.sin(t * 0.2) * 45 + (np.random.random() - 0.5) * 15
-            
-            # Smoothed versions with less noise
-            smooth_roll = raw_roll * 0.8 + (np.random.random() - 0.5) * 2
-            smooth_pitch = raw_pitch * 0.8 + (np.random.random() - 0.5) * 2  
-            smooth_yaw = raw_yaw * 0.8 + (np.random.random() - 0.5) * 3
-            
-            # Create record
-            record = [t] + raw_sensors + smoothed_sensors + [raw_roll, raw_pitch, raw_yaw] + [smooth_roll, smooth_pitch, smooth_yaw]
-            test_data.append(record)
-        
-        # Save test data
-        with open(filename, 'w', newline='') as csvfile:
-            writer = csv.writer(csvfile)
-            writer.writerow(header)
-            writer.writerows(test_data)
-        
-        full_path = os.path.abspath(filename)
-        print(f"Test data created: {full_path}")
-        print(f"Generated {len(test_data)} samples over {test_data[-1][0]:.2f} seconds")
-        print(f"To plot this data, set mode='plotLiveData' and specify: {filename}")
+        hand.loadAndPlotSmoothedDataFromCSV('current_simulation_data.csv')
 
     else:
         print(f"Unknown mode: {mode}. Exiting.")
+    
         return   
 
 def plot_live_simulation_data(csv_filename):
@@ -1831,60 +1614,7 @@ def plot_live_simulation_data(csv_filename):
 # Entry point
 # -------------------------
 if __name__ == "__main__":
-    try:
-        result = asyncio.run(main())  # Single event loop for everything
-    except KeyboardInterrupt:
-        print(f"\n=== PROGRAM INTERRUPTED BY USER (Ctrl+C) ===")
-        print("Attempting to save any available data...")
-        # Try to save data if possible
-        try:
-            # Import necessary modules
-            import numpy as np
-            import csv
-            import time
-            import os
-            
-            # Check for existing data files that might have been partially written
-            import glob
-            recent_files = glob.glob("live_simulation_data_*.csv") + glob.glob("output*.csv")
-            if recent_files:
-                print(f"Found existing data files: {', '.join(recent_files[-3:])}")  # Show last 3 files
-            else:
-                print("No existing data files found to recover.")
-        except Exception as save_error:
-            print(f"Could not save emergency data: {save_error}")
-        
-        # Give time for bluetooth background threads to clean up
-        try:
-            import asyncio
-            import time
-            print("Cleaning up Bluetooth connections...")
-            time.sleep(0.5)  # Give background threads time to finish
-        except:
-            pass
-            
-        print("Program terminated by user.")
-    except Exception as e:
-        print(f"\n=== PROGRAM TERMINATION ({type(e).__name__}: {e}) ===")
-        print("Attempting to save any available data...")
-        # Try to save data if possible
-        try:
-            # Import necessary modules
-            import numpy as np
-            import csv
-            import time
-            import os
-            
-            # Check for existing data files that might have been partially written
-            import glob
-            recent_files = glob.glob("live_simulation_data_*.csv") + glob.glob("output*.csv")
-            if recent_files:
-                print(f"Found existing data files: {', '.join(recent_files[-3:])}")  # Show last 3 files
-            else:
-                print("No existing data files found to recover.")
-        except Exception as save_error:
-            print(f"Could not save emergency data: {save_error}")
-        
-        print("Program terminated.")
+    result = asyncio.run(main())  # Single event loop for everything
+
     
 

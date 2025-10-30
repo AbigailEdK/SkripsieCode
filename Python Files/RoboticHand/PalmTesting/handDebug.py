@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import csv
 import re
 import os
+import datetime
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Slider, RadioButtons, Button
 from scipy.signal import savgol_filter, medfilt
@@ -93,7 +94,7 @@ class Hand:
 
         # === STATE VARIABLES ===
         self.euler = [np.zeros(3) for _ in range(6)]
-        self.CurrentEulerAngles = np.zeros(3)
+        self.smoothedEulers = np.zeros(3)
 
         # > Anchor quaternions from calibration (Does not change after calibration)
         self.palmQuat_Calibrated = np.array([0, 0, 0, 1], dtype=np.float64)
@@ -124,6 +125,12 @@ class Hand:
         # todo Add third calibration routine just for thumb movements
         self.fingerQuats_Thumb_Splay= np.array([0, 0, 0, 1], dtype=np.float64)
         self.fingerQuats_Thumb_Rotated = np.array([0, 0, 0, 1], dtype=np.float64)
+
+        # === RECORDING DATA ===
+        self.smoothedEulersList = []
+        self.unsmoothedEulersList = []
+        self.smoothedFrameList = []
+        self.unsmoothedFrameList = []
 
 # region CALIBRATION
     # -------------------------------------------------------
@@ -292,6 +299,19 @@ class Hand:
 
         return np.mean(np.array(palm_accels), axis=0), [np.mean(np.array(finger_accels[i]), axis=0) for i in range(5)]
 
+    def getUnsmoothedEulers(self):
+        return self.unsmoothedEulers
+    
+    def getSmoothedFrame(self):
+        return self.smoothedFrame
+
+    def getSmoothedEulers(self):
+        return self.smoothedEulers
+    
+    def getUnsmoothedFrame(self):
+        return self.unsmoothedFrame
+
+
 # endregion
 
 # region SENSOR PROCESSING
@@ -302,12 +322,14 @@ class Hand:
         # | Unwraps incoming data packets and updates filters for palm and fingers.
     def _processFrame(self, frame, runtype="Normal"):
        
-        frame = np.array(frame)
+        self.unsmoothedFrame = np.array(frame)
+        self.unsmoothedFrameList.append(self.unsmoothedFrame[:9])  # Store only palm data
 
         try:
-            smoothedFrame = self._smoothRawData(frame)
-            P, fingers = self._unwrapFrame(smoothedFrame)
-            
+            self.smoothedFrame = self._smoothRawData(self.unsmoothedFrame)
+            P, fingers = self._unwrapFrame(self.smoothedFrame)
+            self.smoothedFrameList.append(P)  # Store only palm data
+
             if np.any(np.isnan(P)) or np.all(P == 0):
                 if self.debug:
                     print("Invalid palm data")
@@ -540,14 +562,14 @@ class Hand:
     # --------------------------------------------------------
     # * Convert Madgwick quaternions to Euler angles with smoothing and deadband.
     def _quatsToEulers(self):
-        eulers = np.zeros((6, 3))  # 6 sets of Euler angles
+        self.unsmoothedEulers = np.zeros((6, 3))  # 6 sets of Euler angles
         try:
             # > Compute palm Euler angles
-            eulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YZX', degrees=False) # YZX from URDF axis definitions - rot about Y, then Z, then X
-
+            self.unsmoothedEulers[0] = self.palmQuat_CalibratedFrame_RotObj.as_euler('YZX', degrees=False) # YZX from URDF axis definitions - rot about Y, then Z, then X
+            self.unsmoothedEulersList.append(self.unsmoothedEulers[0])
             # > Apply smoothing and deadband
-            self._smoothEulers(eulers)
-            # print(f"Palm Euler Angles (rad): {self.CurrentEulerAngles[0]}")
+            self._smoothEulers(self.unsmoothedEulers)
+            # print(f"Palm Euler Angles (rad): {self.smoothedEulers[0]}")
 
         except Exception as e:
             if self.debug:
@@ -560,15 +582,21 @@ class Hand:
         alpha = self.quatAlpha
 
         if self.quatSmoothingMethod == 'ema':
-            self.CurrentEulerAngles = self._smoothWithEMA(eulers, alpha)
+            self.smoothedEulers = self._smoothWithEMA(eulers, alpha)
         elif self.quatSmoothingMethod == 'kalman':
-            self.CurrentEulerAngles = self._smoothWithKalman(eulers)
+            self.smoothedEulers = self._smoothWithKalman(eulers)
         elif self.quatSmoothingMethod == 'savgol':
-            self.CurrentEulerAngles = self._smoothWithSavgol(eulers)
+            self.smoothedEulers = self._smoothWithSavgol(eulers)
         elif self.quatSmoothingMethod == 'gaussian':
-            self.CurrentEulerAngles = self._smoothWithGaussian(eulers)
+            self.smoothedEulers = self._smoothWithGaussian(eulers)
         elif self.quatSmoothingMethod == 'median':
-            self.CurrentEulerAngles = self._smoothWithMedian(eulers)
+            self.smoothedEulers = self._smoothWithMedian(eulers)
+
+        # Only append palm Euler angles (index 0) for consistency with unsmoothed data
+        if len(self.smoothedEulers.shape) == 2:
+            self.smoothedEulersList.append(self.smoothedEulers[0])  # Palm angles only
+        else:
+            self.smoothedEulersList.append(self.smoothedEulers)  # Already 1D palm angles
 
 # endregion
 
@@ -606,7 +634,7 @@ class Hand:
             return {39: 0.0, 40: 0.0}
 
         # | URDF joint rotation axes: Rotation ≈ +Y; Flexion ≈ –Z
-        palm_rot, palm_flex, _ = self.CurrentEulerAngles[0]  # YZX → Y, Z, X order
+        palm_rot, palm_flex, _ = self.smoothedEulers[0]  # YZX → Y, Z, X order
 
         # > Deadband
         if abs(palm_rot) < 2/180 * np.pi: palm_rot = 0.0
@@ -1459,7 +1487,7 @@ class Hand:
         Returns:
             smoothed_data: np.array of shape (39,)
         """
-        return self._applyLiveSmoothing(raw_sensor_data, method, alpha, 'raw_sensors')
+        return self._applyLiveSmoothing(raw_sensor_data, self.rawSmoothingMethod, 'raw_sensors')
     
     def smoothEulerAngles(self, euler_angles, method=None, alpha=None):
         """
@@ -3566,4 +3594,560 @@ class Hand:
                      fontsize=16, fontweight='bold', y=0.98)
         
         plt.show()
+
+    def plotLatestSimulationData(self):
+        """
+        Plot comparisons of smoothed vs unsmoothed sensor data and Euler angles.
+        Shows:
+        1. Smoothed vs unsmoothed sensor data (3 accel, 3 gyro, 3 mag)
+        2. Smoothed vs unsmoothed Euler angles
+        3. Smoothed accelerometer data with smoothed Euler angles
+        """
+        if not self.smoothedFrameList or not self.unsmoothedFrameList:
+            print("No recorded data available. Run some processing first to collect data.")
+            return
+            
+        if not self.smoothedEulersList or not self.unsmoothedEulersList:
+            print("No Euler angle data available. Run some processing first to collect data.")
+            return
+        
+        # Convert lists to numpy arrays for easier manipulation
+        smoothed_frames = np.array(self.smoothedFrameList)
+        unsmoothed_frames = np.array(self.unsmoothedFrameList)
+        smoothed_eulers_raw = np.array(self.smoothedEulersList)
+        unsmoothed_eulers_raw = np.array(self.unsmoothedEulersList)
+        
+        # Extract palm Euler angles (index 0) if data is 3D, otherwise use as-is
+        if len(smoothed_eulers_raw.shape) == 3:
+            # Extract palm Euler angles (first set: index 0 of the 6 sets)
+            smoothed_eulers = smoothed_eulers_raw[:, 0, :]  # Shape: (n, 3)
+            unsmoothed_eulers = unsmoothed_eulers_raw[:, 0, :]  # Shape: (n, 3)
+        else:
+            # Data is already 2D (n, 3)
+            smoothed_eulers = smoothed_eulers_raw
+            unsmoothed_eulers = unsmoothed_eulers_raw
+        
+        # Create time axis (assuming consistent sampling)
+        time_frames = np.arange(len(smoothed_frames)) / self.sample_rate
+        time_eulers = np.arange(len(smoothed_eulers)) / self.sample_rate
+        
+        # Create figure with subplots
+        fig = plt.figure(figsize=(20, 16))
+        fig.suptitle('Smoothed vs Unsmoothed Data Comparison', fontsize=16, fontweight='bold')
+        
+        # Define sensor labels
+        sensor_labels = ['Accel X', 'Accel Y', 'Accel Z', 'Gyro X', 'Gyro Y', 'Gyro Z', 'Mag X', 'Mag Y', 'Mag Z']
+        euler_labels = ['Roll (Y)', 'Pitch (Z)', 'Yaw (X)']
+        colors = ['red', 'green', 'blue', 'orange', 'purple', 'brown', 'pink', 'gray', 'cyan']
+        
+        # ===== SECTION 1: SMOOTHED VS UNSMOOTHED SENSOR DATA =====
+        for i in range(9):
+            ax = plt.subplot(4, 3, i + 1)
+            
+            # Plot unsmoothed data (thinner, more transparent)
+            ax.plot(time_frames, unsmoothed_frames[:, i], color=colors[i], alpha=0.5, 
+                   linewidth=1, linestyle=':', label='Unsmoothed')
+            
+            # Plot smoothed data (thicker, more opaque)
+            ax.plot(time_frames, smoothed_frames[:, i], color=colors[i], alpha=0.9, 
+                   linewidth=2, label='Smoothed')
+            
+            ax.set_title(f'{sensor_labels[i]}')
+            ax.set_xlabel('Time (s)')
+            ax.set_ylabel('Value')
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            
+            # Add statistics
+            smooth_std = np.std(smoothed_frames[:, i])
+            unsmooth_std = np.std(unsmoothed_frames[:, i])
+            reduction = ((unsmooth_std - smooth_std) / unsmooth_std) * 100 if unsmooth_std > 0 else 0
+            
+            stats_text = f'Noise↓: {reduction:.1f}%'
+            ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, 
+                   verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.8),
+                   fontsize=9)
+        
+        # ===== SECTION 2: SMOOTHED VS UNSMOOTHED EULER ANGLES =====
+        euler_colors = ['red', 'green', 'blue']
+        
+        for i in range(3):
+            ax = plt.subplot(4, 3, i + 10)  # Row 4, positions 10, 11, 12
+            
+            # Plot unsmoothed Euler angles (thinner, more transparent)
+            ax.plot(time_eulers, np.degrees(unsmoothed_eulers[:, i]), color=euler_colors[i], 
+                   alpha=0.5, linewidth=1, linestyle=':', label='Unsmoothed')
+            
+            # Plot smoothed Euler angles (thicker, more opaque)
+            ax.plot(time_eulers, np.degrees(smoothed_eulers[:, i]), color=euler_colors[i], 
+                   alpha=0.9, linewidth=2, label='Smoothed')
+            
+            ax.set_title(f'{euler_labels[i]} Angles')
+            ax.set_xlabel('Time (s)')
+            ax.set_ylabel('Angle (degrees)')
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            
+            # Add statistics
+            smooth_std = np.std(np.degrees(smoothed_eulers[:, i]))
+            unsmooth_std = np.std(np.degrees(unsmoothed_eulers[:, i]))
+            reduction = ((unsmooth_std - smooth_std) / unsmooth_std) * 100 if unsmooth_std > 0 else 0
+            
+            stats_text = f'Noise↓: {reduction:.1f}%'
+            ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, 
+                   verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.8),
+                   fontsize=9)
+        
+        plt.tight_layout()
+        plt.subplots_adjust(top=0.94)  # Make room for suptitle
+        
+        # ===== SECTION 3: NEW FIGURE - SMOOTHED ACCELEROMETER WITH SMOOTHED EULER ANGLES =====
+        fig2 = plt.figure(figsize=(16, 10))
+        fig2.suptitle('Smoothed Accelerometer Data vs Smoothed Euler Angles', fontsize=16, fontweight='bold')
+        
+        # Create subplots: 3x2 grid
+        # Top row: Individual accelerometer axes with corresponding Euler angles
+        # Bottom row: Combined plots
+        
+        accel_labels = ['Accel X', 'Accel Y', 'Accel Z']
+        accel_colors = ['red', 'green', 'blue']
+        
+        # Plot each accelerometer axis with its corresponding Euler angle
+        for i in range(3):
+            # Accelerometer data subplot
+            ax1 = plt.subplot(3, 2, i*2 + 1)
+            ax1.plot(time_frames, smoothed_frames[:, i], color=accel_colors[i], 
+                    linewidth=2, label=f'Smoothed {accel_labels[i]}')
+            ax1.set_title(f'Smoothed {accel_labels[i]}')
+            ax1.set_xlabel('Time (s)')
+            ax1.set_ylabel('Acceleration')
+            ax1.legend()
+            ax1.grid(True, alpha=0.3)
+            
+            # Corresponding Euler angle subplot  
+            ax2 = plt.subplot(3, 2, i*2 + 2)
+            ax2.plot(time_eulers, np.degrees(smoothed_eulers[:, i]), color=euler_colors[i], 
+                    linewidth=2, label=f'Smoothed {euler_labels[i]}')
+            ax2.set_title(f'Smoothed {euler_labels[i]}')
+            ax2.set_xlabel('Time (s)')
+            ax2.set_ylabel('Angle (degrees)')
+            ax2.legend()
+            ax2.grid(True, alpha=0.3)
+        
+        plt.tight_layout()
+        plt.subplots_adjust(top=0.94)
+        
+        # ===== SECTION 4: NEW FIGURE - COMBINED CORRELATION ANALYSIS =====
+        fig3 = plt.figure(figsize=(18, 12))
+        fig3.suptitle('Correlation Analysis: Smoothed Accelerometer vs Euler Angles', fontsize=16, fontweight='bold')
+        
+        # Combined time series plot
+        ax1 = plt.subplot(2, 2, 1)
+        
+        # Normalize data for comparison (scale to similar ranges)
+        def normalize_data(data):
+            return (data - np.mean(data)) / (np.std(data) + 1e-8)
+        
+        # Plot normalized accelerometer and Euler data together
+        for i in range(3):
+            norm_accel = normalize_data(smoothed_frames[:, i])
+            norm_euler = normalize_data(np.degrees(smoothed_eulers[:, i]))
+            
+            ax1.plot(time_frames, norm_accel, color=accel_colors[i], 
+                    linewidth=2, alpha=0.7, label=f'Accel {accel_labels[i][-1]}')
+            ax1.plot(time_eulers, norm_euler, color=euler_colors[i], 
+                    linewidth=2, linestyle='--', alpha=0.7, label=f'Euler {euler_labels[i][:4]}')
+        
+        ax1.set_title('Normalized Smoothed Data Comparison')
+        ax1.set_xlabel('Time (s)')
+        ax1.set_ylabel('Normalized Value')
+        ax1.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
+        ax1.grid(True, alpha=0.3)
+        
+        # Correlation matrix
+        ax2 = plt.subplot(2, 2, 2)
+        
+        # Compute correlation between accelerometer and Euler data
+        # Match time indices (use shorter array length)
+        min_len = min(len(smoothed_frames), len(smoothed_eulers))
+        accel_data = smoothed_frames[:min_len, :3]  # Only first 3 (accelerometer)
+        euler_data = np.degrees(smoothed_eulers[:min_len, :])
+        
+        # Combine data for correlation matrix
+        combined_data = np.hstack([accel_data, euler_data])
+        corr_matrix = np.corrcoef(combined_data.T)
+        
+        # Plot correlation matrix
+        im = ax2.imshow(corr_matrix, cmap='RdBu', vmin=-1, vmax=1)
+        ax2.set_title('Correlation Matrix')
+        
+        # Add labels
+        all_labels = ['Acc X', 'Acc Y', 'Acc Z', 'Roll', 'Pitch', 'Yaw']
+        ax2.set_xticks(range(len(all_labels)))
+        ax2.set_yticks(range(len(all_labels)))
+        ax2.set_xticklabels(all_labels, rotation=45)
+        ax2.set_yticklabels(all_labels)
+        
+        # Add correlation values as text
+        for i in range(len(all_labels)):
+            for j in range(len(all_labels)):
+                ax2.text(j, i, f'{corr_matrix[i, j]:.2f}', 
+                        ha='center', va='center', fontsize=8)
+        
+        plt.colorbar(im, ax=ax2)
+        
+        # Scatter plots for strongest correlations
+        ax3 = plt.subplot(2, 2, 3)
+        # Find strongest correlation between accel and euler (excluding self-correlations)
+        accel_euler_corr = corr_matrix[:3, 3:]
+        max_corr_idx = np.unravel_index(np.argmax(np.abs(accel_euler_corr)), accel_euler_corr.shape)
+        
+        accel_idx, euler_idx = max_corr_idx
+        strongest_corr = accel_euler_corr[accel_idx, euler_idx]
+        
+        ax3.scatter(accel_data[:, accel_idx], euler_data[:, euler_idx], 
+                   alpha=0.6, c=time_frames[:min_len], cmap='viridis')
+        ax3.set_xlabel(f'Smoothed {accel_labels[accel_idx]}')
+        ax3.set_ylabel(f'Smoothed {euler_labels[euler_idx]}')
+        ax3.set_title(f'Strongest Correlation: {strongest_corr:.3f}')
+        ax3.grid(True, alpha=0.3)
+        
+        # Statistics summary
+        ax4 = plt.subplot(2, 2, 4)
+        ax4.axis('off')
+        
+        # Calculate comprehensive statistics
+        stats_text = "=== SMOOTHING STATISTICS ===\n\n"
+        
+        # Sensor data noise reduction
+        stats_text += "Sensor Noise Reduction:\n"
+        for i in range(9):
+            smooth_std = np.std(smoothed_frames[:, i])
+            unsmooth_std = np.std(unsmoothed_frames[:, i])
+            reduction = ((unsmooth_std - smooth_std) / unsmooth_std) * 100 if unsmooth_std > 0 else 0
+            stats_text += f"  {sensor_labels[i]}: {reduction:.1f}%\n"
+        
+        stats_text += "\nEuler Angle Noise Reduction:\n"
+        for i in range(3):
+            smooth_std = np.std(np.degrees(smoothed_eulers[:, i]))
+            unsmooth_std = np.std(np.degrees(unsmoothed_eulers[:, i]))
+            reduction = ((unsmooth_std - smooth_std) / unsmooth_std) * 100 if unsmooth_std > 0 else 0
+            stats_text += f"  {euler_labels[i]}: {reduction:.1f}%\n"
+        
+        stats_text += f"\nSmoothing Method: {self.rawSmoothingMethod}\n"
+        stats_text += f"Alpha Parameters:\n"
+        stats_text += f"  Accel: {self.accelAlpha}\n"
+        stats_text += f"  Gyro: {self.gyroAlpha}\n"
+        stats_text += f"  Mag: {self.magAlpha}\n"
+        stats_text += f"  Euler: {self.quatAlpha}\n"
+        
+        stats_text += f"\nData Points:\n"
+        stats_text += f"  Sensor frames: {len(smoothed_frames)}\n"
+        stats_text += f"  Euler samples: {len(smoothed_eulers)}\n"
+        stats_text += f"  Sample rate: {self.sample_rate:.1f} Hz\n"
+        
+        ax4.text(0.05, 0.95, stats_text, transform=ax4.transAxes, fontsize=10,
+                verticalalignment='top', fontfamily='monospace',
+                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+        
+        plt.tight_layout()
+        plt.subplots_adjust(top=0.94)
+        
+        # Show all plots
+        plt.show()
+        
+        print(f"=== SMOOTHING ANALYSIS COMPLETE ===")
+        print(f"Processed {len(smoothed_frames)} sensor frames and {len(smoothed_eulers)} Euler angle samples")
+        print(f"Smoothing method: {self.rawSmoothingMethod}")
+        print(f"Plots generated successfully!")
+
+    def saveSmoothedDataToCSV(self, filename=None):
+        """
+        Save smoothed and unsmoothed sensor data and Euler angles to a CSV file.
+        
+        Args:
+            filename (str, optional): Custom filename. If None, generates timestamp-based name.
+            
+        Returns:
+            str: The filename that was used to save the data
+        """
+        if not self.smoothedFrameList or not self.unsmoothedFrameList:
+            print("Error: No sensor frame data available to save.")
+            return None
+            
+        if not self.smoothedEulersList or not self.unsmoothedEulersList:
+            print("Error: No Euler angle data available to save.")
+            return None
+        
+        # Generate filename if not provided
+        if filename is None:
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"smoothed_data_comparison_{timestamp}.csv"
+        
+        # Ensure .csv extension
+        if not filename.endswith('.csv'):
+            filename += '.csv'
+        
+        # Convert lists to numpy arrays
+        smoothed_frames = np.array(self.smoothedFrameList)
+        unsmoothed_frames = np.array(self.unsmoothedFrameList)
+        smoothed_eulers = np.array(self.smoothedEulersList)
+        unsmoothed_eulers = np.array(self.unsmoothedEulersList)
+        
+        # Create time axes
+        time_frames = np.arange(len(smoothed_frames)) / self.sample_rate
+        time_eulers = np.arange(len(smoothed_eulers)) / self.sample_rate
+        
+        # Determine the maximum length to handle potential size differences
+        max_len = max(len(smoothed_frames), len(smoothed_eulers))
+        
+        # Prepare data arrays with padding if necessary
+        def pad_array(arr, target_len):
+            if len(arr) < target_len:
+                # Pad with NaN values, handling 2D arrays (most common case)
+                if len(arr.shape) == 2:
+                    padded = np.full((target_len, arr.shape[1]), np.nan)
+                    padded[:len(arr)] = arr
+                else:
+                    # 1D array
+                    padded = np.full(target_len, np.nan)
+                    padded[:len(arr)] = arr
+                return padded
+            else:
+                return arr[:target_len]
+        
+        def pad_time_array(time_arr, target_len, sample_rate):
+            if len(time_arr) < target_len:
+                # Extend time array linearly
+                last_time = time_arr[-1] if len(time_arr) > 0 else 0
+                additional_times = np.arange(1, target_len - len(time_arr) + 1) / sample_rate + last_time
+                return np.concatenate([time_arr, additional_times])
+            else:
+                return time_arr[:target_len]
+        
+        # Pad arrays to same length
+        smoothed_frames_padded = pad_array(smoothed_frames, max_len)
+        unsmoothed_frames_padded = pad_array(unsmoothed_frames, max_len)
+        smoothed_eulers_padded = pad_array(smoothed_eulers, max_len)
+        unsmoothed_eulers_padded = pad_array(unsmoothed_eulers, max_len)
+        time_frames_padded = pad_time_array(time_frames, max_len, self.sample_rate)
+        time_eulers_padded = pad_time_array(time_eulers, max_len, self.sample_rate)
+        
+        try:
+            import csv as csv_module
+            
+            with open(filename, 'w', newline='') as csvfile:
+                writer = csv_module.writer(csvfile)
+                
+                # Write header with metadata
+                writer.writerow(['# Smoothed vs Unsmoothed Data Comparison'])
+                writer.writerow([f'# Generated: {datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'])
+                writer.writerow([f'# Sample Rate: {self.sample_rate} Hz'])
+                writer.writerow([f'# Raw Smoothing Method: {self.rawSmoothingMethod}'])
+                writer.writerow([f'# Euler Smoothing Method: {self.quatSmoothingMethod}'])
+                writer.writerow([f'# Alpha Accel: {self.accelAlpha}'])
+                writer.writerow([f'# Alpha Gyro: {self.gyroAlpha}'])
+                writer.writerow([f'# Alpha Mag: {self.magAlpha}'])
+                writer.writerow([f'# Alpha Euler: {self.quatAlpha}'])
+                writer.writerow([f'# Data Points: {max_len}'])
+                writer.writerow([''])  # Empty row separator
+                
+                # Write column headers
+                headers = [
+                    'Time_Frames', 'Time_Eulers',
+                    # Smoothed sensor data (9 columns)
+                    'Smooth_Accel_X', 'Smooth_Accel_Y', 'Smooth_Accel_Z',
+                    'Smooth_Gyro_X', 'Smooth_Gyro_Y', 'Smooth_Gyro_Z',
+                    'Smooth_Mag_X', 'Smooth_Mag_Y', 'Smooth_Mag_Z',
+                    # Unsmoothed sensor data (9 columns)  
+                    'Unsmooth_Accel_X', 'Unsmooth_Accel_Y', 'Unsmooth_Accel_Z',
+                    'Unsmooth_Gyro_X', 'Unsmooth_Gyro_Y', 'Unsmooth_Gyro_Z',
+                    'Unsmooth_Mag_X', 'Unsmooth_Mag_Y', 'Unsmooth_Mag_Z',
+                    # Smoothed Euler angles (3 columns, in radians)
+                    'Smooth_Euler_Roll', 'Smooth_Euler_Pitch', 'Smooth_Euler_Yaw',
+                    # Unsmoothed Euler angles (3 columns, in radians)
+                    'Unsmooth_Euler_Roll', 'Unsmooth_Euler_Pitch', 'Unsmooth_Euler_Yaw',
+                    # Smoothed Euler angles in degrees (for convenience)
+                    'Smooth_Euler_Roll_Deg', 'Smooth_Euler_Pitch_Deg', 'Smooth_Euler_Yaw_Deg',
+                    # Unsmoothed Euler angles in degrees (for convenience)
+                    'Unsmooth_Euler_Roll_Deg', 'Unsmooth_Euler_Pitch_Deg', 'Unsmooth_Euler_Yaw_Deg'
+                ]
+                writer.writerow(headers)
+                
+                # Write data rows
+                for i in range(max_len):
+                    row = [
+                        time_frames_padded[i], time_eulers_padded[i],
+                        # Smoothed sensor data
+                        *smoothed_frames_padded[i],
+                        # Unsmoothed sensor data
+                        *unsmoothed_frames_padded[i],
+                        # Smoothed Euler angles (radians)
+                        *smoothed_eulers_padded[i],
+                        # Unsmoothed Euler angles (radians)
+                        *unsmoothed_eulers_padded[i],
+                        # Smoothed Euler angles (degrees)
+                        *np.degrees(smoothed_eulers_padded[i]),
+                        # Unsmoothed Euler angles (degrees)
+                        *np.degrees(unsmoothed_eulers_padded[i])
+                    ]
+                    writer.writerow(row)
+            
+            print(f"✓ Smoothed data saved successfully to: {filename}")
+            print(f"  - Data points: {max_len}")
+            print(f"  - Sensor frames: {len(self.smoothedFrameList)}")
+            print(f"  - Euler samples: {len(self.smoothedEulersList)}")
+            print(f"  - Columns: {len(headers)}")
+            
+            return filename
+            
+        except Exception as e:
+            print(f"Error saving data to CSV: {e}")
+            return None
+
+    def loadAndPlotSmoothedDataFromCSV(self, filename):
+        """
+        Load smoothed and unsmoothed data from CSV file and generate comparison plots.
+        
+        Args:
+            filename (str): Path to the CSV file containing smoothed data
+            
+        Returns:
+            bool: True if successful, False otherwise
+        """
+        if not os.path.exists(filename):
+            print(f"Error: File '{filename}' not found.")
+            return False
+        
+        try:
+            import csv as csv_module
+            
+            # Read metadata and data from CSV
+            metadata = {}
+            data_rows = []
+            headers = None
+            reading_data = False
+            
+            with open(filename, 'r') as csvfile:
+                reader = csv_module.reader(csvfile)
+                
+                for row in reader:
+                    if not row:  # Skip empty rows
+                        continue
+                        
+                    if row[0].startswith('#'):
+                        # Parse metadata
+                        if ':' in row[0]:
+                            key_value = row[0][1:].strip().split(':', 1)
+                            if len(key_value) == 2:
+                                key, value = key_value
+                                metadata[key.strip()] = value.strip()
+                    elif not reading_data and row[0] == 'Time_Frames':
+                        # This is the header row
+                        headers = row
+                        reading_data = True
+                    elif reading_data:
+                        # This is a data row
+                        data_rows.append([float(x) if x != '' and not (x.lower() == 'nan') else np.nan for x in row])
+            
+            if not data_rows or not headers:
+                print("Error: No valid data found in CSV file.")
+                return False
+            
+            # Convert to numpy array
+            data_array = np.array(data_rows)
+            print(f"Loaded data shape: {data_array.shape}")
+            print(f"Metadata: {metadata}")
+            
+            # Extract data columns based on headers
+            col_indices = {header: i for i, header in enumerate(headers)}
+            
+            # Extract time arrays
+            time_frames = data_array[:, col_indices['Time_Frames']]
+            time_eulers = data_array[:, col_indices['Time_Eulers']]
+            
+            # Extract sensor data (remove NaN rows)
+            smoothed_sensor_cols = [
+                'Smooth_Accel_X', 'Smooth_Accel_Y', 'Smooth_Accel_Z',
+                'Smooth_Gyro_X', 'Smooth_Gyro_Y', 'Smooth_Gyro_Z',
+                'Smooth_Mag_X', 'Smooth_Mag_Y', 'Smooth_Mag_Z'
+            ]
+            
+            unsmoothed_sensor_cols = [
+                'Unsmooth_Accel_X', 'Unsmooth_Accel_Y', 'Unsmooth_Accel_Z',
+                'Unsmooth_Gyro_X', 'Unsmooth_Gyro_Y', 'Unsmooth_Gyro_Z',
+                'Unsmooth_Mag_X', 'Unsmooth_Mag_Y', 'Unsmooth_Mag_Z'
+            ]
+            
+            # Extract Euler data (in radians)
+            smoothed_euler_cols = ['Smooth_Euler_Roll', 'Smooth_Euler_Pitch', 'Smooth_Euler_Yaw']
+            unsmoothed_euler_cols = ['Unsmooth_Euler_Roll', 'Unsmooth_Euler_Pitch', 'Unsmooth_Euler_Yaw']
+            
+            # Get data arrays
+            smoothed_sensors = data_array[:, [col_indices[col] for col in smoothed_sensor_cols]]
+            unsmoothed_sensors = data_array[:, [col_indices[col] for col in unsmoothed_sensor_cols]]
+            smoothed_eulers = data_array[:, [col_indices[col] for col in smoothed_euler_cols]]
+            unsmoothed_eulers = data_array[:, [col_indices[col] for col in unsmoothed_euler_cols]]
+            
+            # Remove rows with all NaN values
+            valid_sensor_rows = ~np.isnan(smoothed_sensors).all(axis=1)
+            valid_euler_rows = ~np.isnan(smoothed_eulers).all(axis=1)
+            
+            # Filter data to valid rows
+            time_frames_clean = time_frames[valid_sensor_rows]
+            time_eulers_clean = time_eulers[valid_euler_rows]
+            smoothed_sensors_clean = smoothed_sensors[valid_sensor_rows]
+            unsmoothed_sensors_clean = unsmoothed_sensors[valid_sensor_rows]
+            smoothed_eulers_clean = smoothed_eulers[valid_euler_rows]
+            unsmoothed_eulers_clean = unsmoothed_eulers[valid_euler_rows]
+            
+            print(f"Valid sensor frames: {len(smoothed_sensors_clean)}")
+            print(f"Valid Euler samples: {len(smoothed_eulers_clean)}")
+            
+            # Temporarily update instance variables for plotting
+            original_sample_rate = self.sample_rate
+            original_raw_method = self.rawSmoothingMethod
+            original_quat_method = self.quatSmoothingMethod
+            original_smoothed_frames = self.smoothedFrameList.copy()
+            original_unsmoothed_frames = self.unsmoothedFrameList.copy()
+            original_smoothed_eulers = self.smoothedEulersList.copy()
+            original_unsmoothed_eulers = self.unsmoothedEulersList.copy()
+            
+            # Update instance variables with loaded data
+            if 'Sample Rate' in metadata:
+                self.sample_rate = float(metadata['Sample Rate'].replace(' Hz', ''))
+            if 'Raw Smoothing Method' in metadata:
+                self.rawSmoothingMethod = metadata['Raw Smoothing Method']
+            if 'Euler Smoothing Method' in metadata:
+                self.quatSmoothingMethod = metadata['Euler Smoothing Method']
+            
+            # Convert arrays to lists for the plotting function
+            self.smoothedFrameList = [row for row in smoothed_sensors_clean]
+            self.unsmoothedFrameList = [row for row in unsmoothed_sensors_clean]
+            self.smoothedEulersList = [row for row in smoothed_eulers_clean]
+            self.unsmoothedEulersList = [row for row in unsmoothed_eulers_clean]
+            
+            print(f"Generating plots for data from: {filename}")
+            
+            # Call the plotting function
+            self.plotLatestSimulationData()
+            
+            # Restore original instance variables
+            self.sample_rate = original_sample_rate
+            self.rawSmoothingMethod = original_raw_method
+            self.quatSmoothingMethod = original_quat_method
+            self.smoothedFrameList = original_smoothed_frames
+            self.unsmoothedFrameList = original_unsmoothed_frames
+            self.smoothedEulersList = original_smoothed_eulers
+            self.unsmoothedEulersList = original_unsmoothed_eulers
+            
+            print(f"✓ Successfully loaded and plotted data from: {filename}")
+            return True
+            
+        except Exception as e:
+            print(f"Error loading and plotting CSV data: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
 # endregion
