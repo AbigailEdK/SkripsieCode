@@ -922,7 +922,7 @@ async def main():
     currentSimTimes = []
     global samplesToTake
     rawCalibrationFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\palm_calibration.csv"
-    rawMotionFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\rawCalibrationAndMotion_recording.csv"
+    rawMotionFile = r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\current_simulation_data.csv"
 
     # Available modes: 'recordCalibAndMotion', 'recordAndPlotRaw', 'rawSensorAnalysis', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky', 'liveSimulation', 'plotLiveData', 'createTestData'
     # 'recordCalibAndMotion' = record to CSV only, 'recordAndPlotRaw' = record + plot raw sensor data
@@ -931,7 +931,7 @@ async def main():
     # 'liveSimulation' = live robotic hand simulation with optional data recording
     # 'plotLiveData' = plot previously recorded live simulation data
     # 'createTestData' = create synthetic test data for plotting demo
-    mode = 'plotLiveData'  # Change this to any of the available modes
+    mode = 'tuneRawAndCalib'  # Change this to any of the available modes
     
     # Only ask for input in modes that need it
     if mode in ['recordCalibAndMotion', 'recordAndPlotRaw', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky', 'liveSimulation']:
@@ -1273,6 +1273,7 @@ async def main():
         hand.calibrateRawMotionData(rawCalibrationFile)
         
     elif mode == 'tuneRawAndCalib':
+        hand.Plotting = True
         # > Read in raw motion data and tune smoothing parameters
         print(f"Loading raw sensor data from {rawMotionFile}...")
         hand.calibrateRawMotionData(rawMotionFile)
@@ -1351,8 +1352,9 @@ async def main():
             p.disconnect()    
     
     elif mode == 'plotLiveData': # Plot previously recorded live simulation data
+        hand.plotCalibrationData('quat_plot.csv')
         hand.loadAndPlotSmoothedDataFromCSV('current_simulation_data.csv')
-
+    
     else:
         print(f"Unknown mode: {mode}. Exiting.")
     

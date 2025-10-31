@@ -205,20 +205,83 @@ class Hand:
         self.copyQuats("UpsideDown")
 
         self.setAnchors()
+        
+        # Recompute calibrated frame quaternions now that anchors are set
+        self.palmQuatRight_CalibratedFrame = self._toCalibratedFrame(self.palmQuatRight_WorldFrame)
+        self.palmQuatLeft_CalibratedFrame = self._toCalibratedFrame(self.palmQuatLeft_WorldFrame)
+        self.palmQuatUpsideDown_CalibratedFrame = self._toCalibratedFrame(self.palmQuatUpsideDown_WorldFrame)
+        
+        # Compute and store calibration angles for plotting
+        try:
+            self.anglesRight, self.anglesLeft, self.anglesUpsideDown = self._computeAngles()
+        except Exception as e:
+            if self.debug:
+                print(f"Warning: Could not compute calibration angles: {e}")
+            self.anglesRight = np.zeros(3)
+            self.anglesLeft = np.zeros(3) 
+            self.anglesUpsideDown = np.zeros(3)
+        
+        self.smoothedFrameList = []
+        self.unsmoothedFrameList = []
+        self.smoothedEulersList = []
+        self.unsmoothedEulersList = []
+
         self.calibrated = True
+        
+        # Save calibration data to CSV for later plotting
+        if not self.Plotting:
+            self._saveCalibrationDataToCSV("quat_plot.csv")
+
+    def plotCalibrationFromFile(self, csv_filename="quat_plot.csv"):
+        """
+        Convenience method to plot calibration data from a previously saved CSV file.
+        
+        Args:
+            csv_filename (str): Path to the CSV file containing calibration data.
+                              Defaults to "quat_plot.csv".
+        
+        Example usage:
+            # After calibration, the data is automatically saved to quat_plot.csv
+            hand.calibrate(...)  # This saves quat_plot.csv
+            
+            # Later, you can plot without needing the original calibration:
+            hand.plotCalibrationFromFile()  # Uses quat_plot.csv
+            hand.plotCalibrationFromFile("my_custom_calibration.csv")
+        """
+        self.plotCalibrationData(csv_filename)
+        
+    def saveCalibrationData(self, filename="quat_plot.csv"):
+        """
+        Manually save current calibration data to a CSV file.
+        
+        Args:
+            filename (str): Name of the CSV file to create.
+            
+        Note: This is automatically called during calibration with "quat_plot.csv",
+        but you can use this method to save with custom filenames.
+        
+        Example:
+            hand.calibrate(...)  # Automatically saves to quat_plot.csv
+            hand.saveCalibrationData("backup_calibration.csv")  # Manual save
+        """
+        if not self.calibrated:
+            print("Error: Hand not calibrated. Cannot save calibration data.")
+            return
+        
+        self._saveCalibrationDataToCSV(filename)
 
     def copyQuats(self, position_name):
         if position_name == "Flat":
             self.palmQuatFlat_WorldFrame = self.palmQuat_WorldFrame.copy()
         elif position_name == "Right":
             self.palmQuatRight_WorldFrame = self.palmQuat_WorldFrame.copy()
-            self.palmQuatRight_CalibratedFrame = self._toCalibratedFrame(self.palmQuatRight_WorldFrame)
+            # Calibrated frame quaternions will be computed after setAnchors()
         elif position_name == "Left":
             self.palmQuatLeft_WorldFrame = self.palmQuat_WorldFrame.copy()
-            self.palmQuatLeft_CalibratedFrame = self._toCalibratedFrame(self.palmQuatLeft_WorldFrame)
+            # Calibrated frame quaternions will be computed after setAnchors()
         elif position_name == "UpsideDown":
             self.palmQuatUpsideDown_WorldFrame = self.palmQuat_WorldFrame.copy()
-            self.palmQuatUpsideDown_CalibratedFrame = self._toCalibratedFrame(self.palmQuatUpsideDown_WorldFrame)
+            # Calibrated frame quaternions will be computed after setAnchors()
 
         self._reset_filters()
 
@@ -358,7 +421,8 @@ class Hand:
         """
         
         P = frame[0:9]
-        fingers = frame[9:].reshape(5, 6)
+        fingers = np.zeros((5, 6))
+        # fingers = frame[9:].reshape(5, 6)
 
         return P, fingers
     
@@ -597,6 +661,7 @@ class Hand:
             self.smoothedEulersList.append(self.smoothedEulers[0])  # Palm angles only
         else:
             self.smoothedEulersList.append(self.smoothedEulers)  # Already 1D palm angles
+
 
 # endregion
 
@@ -898,16 +963,119 @@ class Hand:
         
         return smoothed_data
     
-    def plotCalibrationData(self):
+    def plotCalibrationData(self, csv_filename=None):
+        """
+        Plot comprehensive calibration data visualization.
+        
+        Args:
+            csv_filename (str, optional): Path to CSV file containing calibration data.
+                                        If None, uses current class data.
+                                        
+        The function creates an 8-panel visualization showing:
+        1. 3D world frame orientations
+        2. 3D calibrated frame orientations  
+        3. Euler angles comparison
+        4. World frame quaternion components
+        5. Calibrated frame quaternion components
+        6. Angular differences polar plot
+        7. Quaternion magnitude validation
+        8. Summary statistics
+        
+        If csv_filename is provided, loads data from that file.
+        Otherwise, requires the hand to be calibrated and uses current data.
+        
+        Automatically saves calibration data to 'quat_plot.csv' during calibration.
+        """
         import numpy as np
         import matplotlib.pyplot as plt
         from mpl_toolkits.mplot3d import Axes3D
         from scipy.spatial.transform import Rotation as R
         import matplotlib.patches as patches
 
+        # Determine data source
+        if csv_filename is not None:
+            # Load data from CSV file
+            try:
+                world_quats, cal_quats, angles = self._loadCalibrationDataFromCSV(csv_filename)
+                if self.debug:
+                    print(f"Loaded calibration data from: {csv_filename}")
+            except Exception as e:
+                print(f"Error loading calibration data from CSV: {e}")
+                return
+        else:
+            # Use current class data
+            # Check if calibration was completed
+            if not self.calibrated:
+                print("Error: Hand not calibrated. Cannot plot calibration data.")
+                return
+                
+            # Check if required calibration quaternions exist
+            required_vars = ['palmQuatFlat_WorldFrame', 'palmQuatRight_WorldFrame', 
+                            'palmQuatLeft_WorldFrame', 'palmQuatUpsideDown_WorldFrame']
+            missing_vars = [var for var in required_vars if not hasattr(self, var)]
+            
+            if missing_vars:
+                print(f"Error: Missing calibration data: {missing_vars}")
+                return
+
+            # Collect world frame quaternions
+            world_quats = {
+                'Flat Palm': self.palmQuatFlat_WorldFrame,
+                'Right Tilt': self.palmQuatRight_WorldFrame,
+                'Left Tilt': self.palmQuatLeft_WorldFrame,
+                'Upside Down': self.palmQuatUpsideDown_WorldFrame
+            }
+            
+            # Collect calibrated frame quaternions
+            # In calibrated frame, flat palm should be identity quaternion [0,0,0,1]
+            # Other positions should show their relative rotation from flat palm
+            cal_quats = {
+                'Flat Palm': np.array([0, 0, 0, 1]),  # Identity quaternion in calibrated frame
+                'Right Tilt': self.palmQuatRight_CalibratedFrame,
+                'Left Tilt': self.palmQuatLeft_CalibratedFrame,
+                'Upside Down': self.palmQuatUpsideDown_CalibratedFrame
+            }
+            
+            # Debug output to show the difference
+            if self.debug:
+                print("\n=== QUATERNION COMPARISON FOR VISUALIZATION ===")
+                print("World Frame Quaternions:")
+                for name, quat in world_quats.items():
+                    print(f"  {name}: {quat}")
+                print("\nCalibrated Frame Quaternions:")
+                for name, quat in cal_quats.items():
+                    print(f"  {name}: {quat}")
+                print("=========================================\n")
+            
+            # Compute calibration angles (compute them here instead of using missing instance variables)
+            try:
+                angles_right, angles_left, angles_upside_down = self._computeAngles()
+                angles = {
+                    'Right Tilt': angles_right,
+                    'Left Tilt': angles_left,
+                    'Upside Down': angles_upside_down
+                }
+            except Exception as e:
+                print(f"Error computing angles: {e}")
+                # Fallback: compute manually
+                R_flat = R.from_quat(self.palmQuatFlat_WorldFrame)
+                R_right = R.from_quat(self.palmQuatRight_WorldFrame)
+                R_left = R.from_quat(self.palmQuatLeft_WorldFrame) 
+                R_upside_down = R.from_quat(self.palmQuatUpsideDown_WorldFrame)
+                
+                R_rel_right = R_flat.inv() * R_right
+                R_rel_left = R_flat.inv() * R_left
+                R_rel_upside_down = R_flat.inv() * R_upside_down
+                
+                angles = {
+                    'Right Tilt': R_rel_right.as_euler('yzx', degrees=True),
+                    'Left Tilt': R_rel_left.as_euler('yzx', degrees=True), 
+                    'Upside Down': R_rel_upside_down.as_euler('yzx', degrees=True)
+                }
+
         def quaternion_to_rotation_matrix(q):
-            """Convert quaternion [w, x, y, z] to rotation matrix"""
-            return R.from_quat([q[1], q[2], q[3], q[0]]).as_matrix()
+            """Convert quaternion [x, y, z, w] to rotation matrix"""
+            return R.from_quat(q).as_matrix()
 
         def plot_frame(ax, rotation_matrix, origin=[0, 0, 0], scale=1.0, label="", alpha=0.8):
             """Plot a coordinate frame as a solid colored cube"""
@@ -955,33 +1123,11 @@ class Hand:
                     fontsize=10, ha='center', weight='bold',
                     bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
 
-
-        world_quats = {
-            'Flat Palm': self.palmQuatFlat_WorldFrame,
-            'Right Tilt': self.palmQuatRight_WorldFrame,
-            'Left Tilt': self.palmQuatLeft_WorldFrame,
-            'Upside Down': self.palmQuatUpsideDown_WorldFrame
-        }
-        
-        # Calibrated frame quaternions [w, x, y, z]
-        cal_quats = {
-            'Flat Palm': self.flatQuat_Calibrated,
-            'Right Tilt': self.palmQuatRight_CalibratedFrame,
-            'Left Tilt': self.palmQuatLeft_CalibratedFrame,
-            'Upside Down': self.palmQuatUpsideDown_CalibratedFrame
-        }
-        
-        # Calibration angles
-        angles = {
-            'Right Tilt': self.angles_right,
-            'Left Tilt': self.angles_left,
-            'Upside Down': self.angles_upside_down
-        }
-        
         # Create figure with subplots
         fig = plt.figure(figsize=(20, 12))
         
-        # 1. World Frame Orientations (3D)
+        # TOP ROW
+        # 1. World Frame Orientations (3D) - Top left
         ax1 = fig.add_subplot(2, 4, 1, projection='3d')
         ax1.set_title('World Frame Orientations', fontsize=14, weight='bold')
         
@@ -998,7 +1144,7 @@ class Hand:
         ax1.set_ylabel('Y')
         ax1.set_zlabel('Z')
         
-        # 2. Calibrated Frame Orientations (3D)
+        # 2. Calibrated Frame Orientations (3D) - Top center
         ax2 = fig.add_subplot(2, 4, 2, projection='3d')
         ax2.set_title('Calibrated Frame Orientations', fontsize=14, weight='bold')
         
@@ -1013,9 +1159,9 @@ class Hand:
         ax2.set_ylabel('Y')
         ax2.set_zlabel('Z')
         
-        # 3. Euler Angles Comparison (Bar Chart)
+        # 3. Calibrated Euler Angles (Bar Chart) - Top left of center
         ax3 = fig.add_subplot(2, 4, 3)
-        ax3.set_title('Calibration Euler Angles', fontsize=14, weight='bold')
+        ax3.set_title('Calibrated Euler Angles', fontsize=14, weight='bold')
         
         positions_bar = np.arange(len(angles))
         width = 0.25
@@ -1031,27 +1177,29 @@ class Hand:
         ax3.set_xlabel('Calibration Position')
         ax3.set_ylabel('Angle (degrees)')
         ax3.set_xticks(positions_bar)
-        ax3.set_xticklabels(['Right Tilt', 'Left Tilt', 'Upside Down'], rotation=45)
+        ax3.set_xticklabels(['Right Tilt', 'Left Tilt', 'Upside Down'], rotation=0)
         ax3.legend()
         ax3.grid(True, alpha=0.3)
         
-        # 4. Quaternion Components Comparison
-        ax4 = fig.add_subplot(2, 4, 4)
+        # BOTTOM ROW
+        # 4. World Frame Quaternion Components - Bottom left
+        ax4 = fig.add_subplot(2, 4, 5)
         ax4.set_title('World Frame Quaternion Components', fontsize=14, weight='bold')
         
         names = list(world_quats.keys())
         x_pos = np.arange(len(names))
         
-        w_vals = [world_quats[name][0] for name in names]
-        x_vals = [world_quats[name][1] for name in names]
-        y_vals = [world_quats[name][2] for name in names]
-        z_vals = [world_quats[name][3] for name in names]
+        # Quaternions are in [x,y,z,w] format (SciPy format)
+        x_vals = [world_quats[name][0] for name in names]
+        y_vals = [world_quats[name][1] for name in names]
+        z_vals = [world_quats[name][2] for name in names]
+        w_vals = [world_quats[name][3] for name in names]
         
-        width = 0.2
-        ax4.bar(x_pos - 1.5*width, w_vals, width, label='w', alpha=0.8, color='purple')
-        ax4.bar(x_pos - 0.5*width, x_vals, width, label='x', alpha=0.8, color='red')
-        ax4.bar(x_pos + 0.5*width, y_vals, width, label='y', alpha=0.8, color='green')
-        ax4.bar(x_pos + 1.5*width, z_vals, width, label='z', alpha=0.8, color='blue')
+        width_quat = 0.2
+        ax4.bar(x_pos - 1.5*width_quat, x_vals, width_quat, label='x', alpha=0.8, color='red')
+        ax4.bar(x_pos - 0.5*width_quat, y_vals, width_quat, label='y', alpha=0.8, color='green')
+        ax4.bar(x_pos + 0.5*width_quat, z_vals, width_quat, label='z', alpha=0.8, color='blue')
+        ax4.bar(x_pos + 1.5*width_quat, w_vals, width_quat, label='w', alpha=0.8, color='purple')
         
         ax4.set_xlabel('Calibration Position')
         ax4.set_ylabel('Quaternion Component Value')
@@ -1060,19 +1208,20 @@ class Hand:
         ax4.legend()
         ax4.grid(True, alpha=0.3)
         
-        # 5. Calibrated Frame Quaternion Components
-        ax5 = fig.add_subplot(2, 4, 5)
+        # 5. Calibrated Frame Quaternion Components - Bottom center
+        ax5 = fig.add_subplot(2, 4, 6)
         ax5.set_title('Calibrated Frame Quaternion Components', fontsize=14, weight='bold')
         
-        w_vals_cal = [cal_quats[name][0] for name in names]
-        x_vals_cal = [cal_quats[name][1] for name in names]
-        y_vals_cal = [cal_quats[name][2] for name in names]
-        z_vals_cal = [cal_quats[name][3] for name in names]
+        # Quaternions are in [x,y,z,w] format (SciPy format)
+        x_vals_cal = [cal_quats[name][0] for name in names]
+        y_vals_cal = [cal_quats[name][1] for name in names]
+        z_vals_cal = [cal_quats[name][2] for name in names]
+        w_vals_cal = [cal_quats[name][3] for name in names]
         
-        ax5.bar(x_pos - 1.5*width, w_vals_cal, width, label='w', alpha=0.8, color='purple')
-        ax5.bar(x_pos - 0.5*width, x_vals_cal, width, label='x', alpha=0.8, color='red')
-        ax5.bar(x_pos + 0.5*width, y_vals_cal, width, label='y', alpha=0.8, color='green')
-        ax5.bar(x_pos + 1.5*width, z_vals_cal, width, label='z', alpha=0.8, color='blue')
+        ax5.bar(x_pos - 1.5*width_quat, x_vals_cal, width_quat, label='x', alpha=0.8, color='red')
+        ax5.bar(x_pos - 0.5*width_quat, y_vals_cal, width_quat, label='y', alpha=0.8, color='green')
+        ax5.bar(x_pos + 0.5*width_quat, z_vals_cal, width_quat, label='z', alpha=0.8, color='blue')
+        ax5.bar(x_pos + 1.5*width_quat, w_vals_cal, width_quat, label='w', alpha=0.8, color='purple')
         
         ax5.set_xlabel('Calibration Position')
         ax5.set_ylabel('Quaternion Component Value')
@@ -1081,13 +1230,12 @@ class Hand:
         ax5.legend()
         ax5.grid(True, alpha=0.3)
         
-        # 6. Angular Differences Radar Chart
-        ax6 = fig.add_subplot(2, 4, 6, projection='polar')
+        # 6. Angular Differences - Bottom right of center
+        ax6 = fig.add_subplot(2, 4, 7, projection='polar')
         ax6.set_title('Angular Differences from Flat Palm\n(Degrees)', fontsize=14, weight='bold', pad=20)
         
-        # Calculate angular differences from flat palm
-        flat_rot = R.from_quat([cal_quats['Flat Palm'][1], cal_quats['Flat Palm'][2], 
-                            cal_quats['Flat Palm'][3], cal_quats['Flat Palm'][0]])
+        # Calculate angular differences from flat palm (quaternion already in [x,y,z,w] format)
+        flat_rot = R.from_quat(cal_quats['Flat Palm'])
         
         theta = np.linspace(0, 2*np.pi, len(angles), endpoint=False)
         
@@ -1100,46 +1248,37 @@ class Hand:
         ax6.set_ylim(0, 200)
         ax6.grid(True)
         
-        # 7. Quaternion Magnitude Check
-        ax7 = fig.add_subplot(2, 4, 7)
-        ax7.set_title('Quaternion Magnitudes (Should be ≈1)', fontsize=14, weight='bold')
+        # RIGHT SIDE - Summary spanning both rows
+        ax_summary = plt.subplot2grid((2, 4), (0, 3), rowspan=2)
+        ax_summary.axis('off')
+        ax_summary.set_title('Calibration Summary', fontsize=14, weight='bold')
         
+        # Calculate quaternion magnitudes for summary
         world_mags = [np.linalg.norm(quat) for quat in world_quats.values()]
         cal_mags = [np.linalg.norm(quat) for quat in cal_quats.values()]
         
-        x_pos = np.arange(len(names))
-        ax7.bar(x_pos - 0.2, world_mags, 0.4, label='World Frame', alpha=0.8, color='blue')
-        ax7.bar(x_pos + 0.2, cal_mags, 0.4, label='Calibrated Frame', alpha=0.8, color='red')
-        ax7.axhline(y=1.0, color='green', linestyle='--', label='Unit Quaternion')
-        
-        ax7.set_xlabel('Calibration Position')
-        ax7.set_ylabel('Quaternion Magnitude')
-        ax7.set_xticks(x_pos)
-        ax7.set_xticklabels(names, rotation=45)
-        ax7.legend()
-        ax7.grid(True, alpha=0.3)
-        
-        # 8. Summary Statistics
-        ax8 = fig.add_subplot(2, 4, 8)
-        ax8.axis('off')
-        ax8.set_title('Calibration Summary', fontsize=14, weight='bold')
-        
         # Create summary text
         summary_text = """
-    CALIBRATION ANALYSIS:
+CALIBRATION ANALYSIS:
 
-    Quaternion Magnitudes:
-    • World Frame: {:.3f} - {:.3f}
-    • Calibrated Frame: {:.3f} - {:.3f}
+Quaternion Magnitudes:
+• World Frame: {:.3f} - {:.3f}
+• Calibrated Frame: {:.3f} - {:.3f}
 
-    Max Angular Differences:
-    • Right Tilt: {:.1f}°
-    • Left Tilt: {:.1f}°  
-    • Upside Down: {:.1f}°
+Max Angular Differences:
+• Right Tilt: {:.1f}°
+• Left Tilt: {:.1f}°  
+• Upside Down: {:.1f}°
 
-    Calibration Quality:
-    • All quaternions normalized: {}
-    • Max deviation from unit: {:.4f}
+Calibration Quality:
+• All quaternions normalized: {}
+• Max deviation from unit: {:.4f}
+
+Position Summary:
+• Flat Palm: Reference (0°)
+• Right Tilt: {:.1f}° rotation
+• Left Tilt: {:.1f}° rotation  
+• Upside Down: {:.1f}° rotation
         """.format(
             min(world_mags), max(world_mags),
             min(cal_mags), max(cal_mags),
@@ -1147,16 +1286,137 @@ class Hand:
             np.linalg.norm(angles['Left Tilt']),
             np.linalg.norm(angles['Upside Down']),
             "✓" if all(abs(m - 1.0) < 0.01 for m in world_mags + cal_mags) else "✗",
-            max([abs(m - 1.0) for m in world_mags + cal_mags])
+            max([abs(m - 1.0) for m in world_mags + cal_mags]),
+            np.linalg.norm(angles['Right Tilt']),
+            np.linalg.norm(angles['Left Tilt']),
+            np.linalg.norm(angles['Upside Down'])
         )
         
-        ax8.text(0.1, 0.9, summary_text, transform=ax8.transAxes, fontsize=10,
-                verticalalignment='top', fontfamily='monospace',
-                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+        ax_summary.text(0.05, 0.95, summary_text, transform=ax_summary.transAxes, fontsize=11,
+                       verticalalignment='top', fontfamily='monospace',
+                       bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
         
         plt.tight_layout()
-        plt.savefig('calibration_visualization.png', dpi=300, bbox_inches='tight')
+        
+        # Save plot with timestamp
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f'calibration_visualization_{timestamp}.png'
+        plt.savefig(filename, dpi=300, bbox_inches='tight')
+        
+        if self.debug:
+            print(f"Calibration visualization saved as: {filename}")
+        
         plt.show()
+
+    def _saveCalibrationDataToCSV(self, filename="quat_plot.csv"):
+        """
+        Save calibration data to CSV file for later plotting.
+        
+        Args:
+            filename: Name of the CSV file to save
+        """
+        try:
+            timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            
+            with open(filename, 'w', newline='') as csvfile:
+                writer = csv.writer(csvfile)
+                
+                # Write metadata header
+                writer.writerow(['# Calibration Data Export'])
+                writer.writerow(['# Timestamp:', timestamp])
+                writer.writerow(['# Sample Rate:', self.sample_rate])
+                writer.writerow(['# Madgwick Beta:', self.madgBeta])
+                writer.writerow(['# Quaternion Format: [x,y,z,w] (SciPy)'])
+                writer.writerow([])  # Empty row
+                
+                # Write column headers
+                headers = [
+                    'Position', 
+                    'World_Quat_X', 'World_Quat_Y', 'World_Quat_Z', 'World_Quat_W',
+                    'Calib_Quat_X', 'Calib_Quat_Y', 'Calib_Quat_Z', 'Calib_Quat_W',
+                    'Angle_Roll_Deg', 'Angle_Pitch_Deg', 'Angle_Yaw_Deg'
+                ]
+                writer.writerow(headers)
+                
+                # Write data rows
+                positions = ['Flat Palm', 'Right Tilt', 'Left Tilt', 'Upside Down']
+                world_quats = [
+                    self.palmQuatFlat_WorldFrame,
+                    self.palmQuatRight_WorldFrame, 
+                    self.palmQuatLeft_WorldFrame,
+                    self.palmQuatUpsideDown_WorldFrame
+                ]
+                calib_quats = [
+                    self.palmQuat_Calibrated,
+                    self.palmQuatRight_CalibratedFrame,
+                    self.palmQuatLeft_CalibratedFrame, 
+                    self.palmQuatUpsideDown_CalibratedFrame
+                ]
+                
+                # Compute angles
+                try:
+                    angles_right, angles_left, angles_upside_down = self._computeAngles()
+                    all_angles = [np.zeros(3), angles_right, angles_left, angles_upside_down]
+                except:
+                    all_angles = [np.zeros(3), np.zeros(3), np.zeros(3), np.zeros(3)]
+                
+                for i, position in enumerate(positions):
+                    row = [position]
+                    # World quaternion [x,y,z,w]
+                    row.extend(world_quats[i])
+                    # Calibrated quaternion [x,y,z,w]  
+                    row.extend(calib_quats[i])
+                    # Angles [roll, pitch, yaw] in degrees
+                    row.extend(all_angles[i])
+                    writer.writerow(row)
+                    
+            if self.debug:
+                print(f"Calibration data saved to: {filename}")
+                
+        except Exception as e:
+            if self.debug:
+                print(f"Error saving calibration data: {e}")
+    
+    def _loadCalibrationDataFromCSV(self, filename):
+        """
+        Load calibration data from CSV file.
+        
+        Args:
+            filename: Path to the CSV file to load
+            
+        Returns:
+            tuple: (world_quats, calib_quats, angles) dictionaries
+        """
+        world_quats = {}
+        calib_quats = {}
+        angles = {}
+        
+        with open(filename, 'r') as csvfile:
+            reader = csv.reader(csvfile)
+            
+            # Skip metadata lines (lines starting with #)
+            for row in reader:
+                if len(row) == 0 or (len(row) > 0 and row[0].startswith('#')):
+                    continue
+                    
+                # Check if this is the header row
+                if row[0] == 'Position':
+                    continue
+                    
+                # Parse data row
+                position = row[0]
+                world_quat = [float(row[1]), float(row[2]), float(row[3]), float(row[4])]
+                calib_quat = [float(row[5]), float(row[6]), float(row[7]), float(row[8])]
+                angle_data = [float(row[9]), float(row[10]), float(row[11])]
+                
+                world_quats[position] = np.array(world_quat)
+                calib_quats[position] = np.array(calib_quat)
+                
+                # Only store angles for non-flat positions
+                if position != 'Flat Palm':
+                    angles[position] = np.array(angle_data)
+                    
+        return world_quats, calib_quats, angles
 
     def plot_recorded_quaternion_euler_angles(self, csv_filename):
         """
@@ -1360,7 +1620,7 @@ class Hand:
         
         plt.tight_layout()
         plt.suptitle(f'Quaternion vs Accelerometer Orientation Analysis - {os.path.basename(csv_filename)}', 
-                     fontsize=14, fontweight='bold', y=0.99)
+                     fontsize=16, y=0.1)
         plt.subplots_adjust(top=0.95, hspace=0.3, wspace=0.3)
         
         # Save plot
@@ -1923,53 +2183,110 @@ class Hand:
     # * Read palm motion data from CSV and return samples, timestamps, sample rate, and sensor arrays
     def _readPalmMotionData(self, filename):
         """
-        Interactive beta tuning analysis tool.
-        Cycles through beta values from 0.01 to 0.91 in steps of 0.01,
-        processes recorded sensor data with each beta value,
-        saves results to CSV, and provides interactive plotting.
+        Read palm motion data from current_simulation_data.csv file format.
+        This function extracts the unsmoothed sensor data from the CSV file
+        generated by saveSmoothedDataToCSV().
         
         Args:
-            csv_filename: Path to CSV file containing sensor data recorded with record mode
+            filename: Path to current_simulation_data.csv file
+            
+        Returns:
+            samples: Combined unsmoothed sensor data (n, 9) - accel, gyro, mag
+            times: Time array (n,)
+            sample_rate: Calculated sample rate
+            palm_accels: Unsmoothed accelerometer data (n, 3)
+            palm_gyros: Unsmoothed gyroscope data (n, 3) 
+            palm_mags: Unsmoothed magnetometer data (n, 3)
         """
         import csv
         from scipy.spatial.transform import Rotation as R
         
-        print(f"Starting beta tuning analysis for {filename}")
+        print(f"Reading palm motion data from: {filename}")
         
-        # Read sensor data from CSV
-        times = []
-        samples = []
-        palm_accels = []
-        palm_gyros = []
-        palm_mags = []
+        # Read metadata and data from CSV
+        metadata = {}
+        data_rows = []
+        headers = None
+        reading_data = False
         
         with open(filename, 'r') as csvfile:
             reader = csv.reader(csvfile)
-            header = next(reader)  # Skip header
             
             for row in reader:
-                times.append(float(row[0]))
-                samples.append([float(row[1]), float(row[2]), float(row[3]), 
-                                float(row[4]), float(row[5]), float(row[6]), 
-                                float(row[7]), float(row[8]), float(row[9])])
-                palm_accels.append([float(row[1]), float(row[2]), float(row[3])])
-                palm_gyros.append([float(row[4]), float(row[5]), float(row[6])])
-                palm_mags.append([float(row[7]), float(row[8]), float(row[9])])
-
-        times = np.array(times)
-        samples = np.array(samples)
-        palm_accels = np.array(palm_accels)
-        palm_gyros = np.array(palm_gyros)
-        palm_mags = np.array(palm_mags)
-
-        print(f"Loaded {len(times)} samples over {times[-1]:.2f} seconds")
+                if not row:  # Skip empty rows
+                    continue
+                    
+                if row[0].startswith('#'):
+                    # Parse metadata
+                    if ':' in row[0]:
+                        key_value = row[0][1:].strip().split(':', 1)
+                        if len(key_value) == 2:
+                            key, value = key_value
+                            metadata[key.strip()] = value.strip()
+                elif not reading_data and row[0] == 'Time_Frames':
+                    # This is the header row
+                    headers = row
+                    reading_data = True
+                elif reading_data:
+                    # This is a data row
+                    try:
+                        data_rows.append([float(x) if x != '' and not (x.lower() == 'nan') else np.nan for x in row])
+                    except ValueError:
+                        continue  # Skip invalid rows
         
-        # Calculate sample rate
-        dt_samples = np.diff(times)
-        avg_dt = np.mean(dt_samples)
-        sample_rate = 1.0 / avg_dt
-        print(f"Average sample rate: {sample_rate:.1f} Hz")
-
+        if not data_rows or not headers:
+            raise ValueError("No valid data found in CSV file")
+        
+        # Convert to numpy array
+        data_array = np.array(data_rows)
+        print(f"Loaded data shape: {data_array.shape}")
+        
+        # Extract data columns based on headers
+        col_indices = {header: i for i, header in enumerate(headers)}
+        
+        # Extract time array (use Time_Frames as primary time reference)
+        times = data_array[:, col_indices['Time_Frames']]
+        
+        # Extract unsmoothed sensor data columns
+        unsmooth_accel_cols = ['Unsmooth_Accel_X', 'Unsmooth_Accel_Y', 'Unsmooth_Accel_Z']
+        unsmooth_gyro_cols = ['Unsmooth_Gyro_X', 'Unsmooth_Gyro_Y', 'Unsmooth_Gyro_Z']
+        unsmooth_mag_cols = ['Unsmooth_Mag_X', 'Unsmooth_Mag_Y', 'Unsmooth_Mag_Z']
+        
+        # Get unsmoothed sensor data
+        palm_accels = data_array[:, [col_indices[col] for col in unsmooth_accel_cols]]
+        palm_gyros = data_array[:, [col_indices[col] for col in unsmooth_gyro_cols]]
+        palm_mags = data_array[:, [col_indices[col] for col in unsmooth_mag_cols]]
+        
+        # Combine into samples array (9 columns: 3 accel + 3 gyro + 3 mag)
+        samples = np.hstack([palm_accels, palm_gyros, palm_mags])
+        
+        # Remove rows with NaN values
+        valid_rows = ~np.isnan(samples).any(axis=1)
+        times = times[valid_rows]
+        samples = samples[valid_rows]
+        palm_accels = palm_accels[valid_rows]
+        palm_gyros = palm_gyros[valid_rows]
+        palm_mags = palm_mags[valid_rows]
+        
+        print(f"Valid data points: {len(times)}")
+        print(f"Time range: {times[0]:.3f}s to {times[-1]:.3f}s")
+        
+        # Calculate sample rate from metadata or data
+        if 'Sample Rate' in metadata:
+            sample_rate = float(metadata['Sample Rate'].replace(' Hz', ''))
+            print(f"Sample rate from metadata: {sample_rate:.1f} Hz")
+        else:
+            # Calculate from time differences
+            dt_samples = np.diff(times)
+            avg_dt = np.mean(dt_samples[dt_samples > 0])  # Exclude zero or negative dts
+            sample_rate = 1.0 / avg_dt if avg_dt > 0 else 100.0  # Default fallback
+            print(f"Calculated sample rate: {sample_rate:.1f} Hz")
+        
+        print(f"Data loaded successfully:")
+        print(f"  - Duration: {times[-1] - times[0]:.2f} seconds")
+        print(f"  - Samples: {len(times)}")
+        print(f"  - Sensor data shape: {samples.shape}")
+        
         return samples, times, sample_rate, palm_accels, palm_gyros, palm_mags
 
 # endregion
@@ -2292,7 +2609,7 @@ class Hand:
         # Create interactive plot
         print("Creating interactive plot...")
         
-        fig, axes = plt.subplots(3, 3, figsize=(18, 12))
+        fig, axes = plt.subplots(3, 3, figsize=(15, 10))
         
         # Initial smoothing parameters
         initial_acc_alpha = 0.1
@@ -2340,21 +2657,21 @@ class Hand:
                 ax.grid(True, alpha=0.3)
                 ax.legend()
         
-        plt.tight_layout()
+        plt.tight_layout(pad=2.0)
         
         # Add controls - make room for sliders and controls
-        plt.subplots_adjust(bottom=0.25)
+        plt.subplots_adjust(bottom=0.25, hspace=0.4, wspace=0.3)
         
         # Accelerometer controls
-        ax_acc_slider = plt.axes([0.1, 0.15, 0.25, 0.03])
+        ax_acc_slider = plt.axes([0.1, 0.15, 0.2, 0.03])
         acc_slider = Slider(ax_acc_slider, 'Acc Alpha', 0.01, 1.0, valinit=initial_acc_alpha, valstep=0.01)
         
         # Gyroscope controls  
-        ax_gyro_slider = plt.axes([0.4, 0.15, 0.25, 0.03])
+        ax_gyro_slider = plt.axes([0.4, 0.15, 0.2, 0.03])
         gyro_slider = Slider(ax_gyro_slider, 'Gyro Alpha', 0.01, 1.0, valinit=initial_gyro_alpha, valstep=0.01)
         
         # Magnetometer controls
-        ax_mag_slider = plt.axes([0.7, 0.15, 0.25, 0.03])
+        ax_mag_slider = plt.axes([0.7, 0.15, 0.2, 0.03])
         mag_slider = Slider(ax_mag_slider, 'Mag Alpha', 0.01, 1.0, valinit=initial_mag_alpha, valstep=0.01)
         
         # Smoothing method selection
@@ -2439,11 +2756,8 @@ class Hand:
         method_radio.on_clicked(method_changed)
         apply_button.on_clicked(apply_settings)
         
-        # Add instructions
-        fig.suptitle(f'Interactive Raw Sensor Data Analysis - {filename}\n'
-                    f'Duration: {times[-1]:.2f}s, Sample Rate: {sample_rate:.1f}Hz\n'
-                    f'Use sliders to adjust smoothing. Select method below. Click "Apply Settings" to save.',
-                    fontsize=14, y=0.95)
+        # Add title
+        fig.suptitle('Raw Sensor Data Tuning', fontsize=16, y=1)
         
         print("Interactive plot ready!")
         print("- Adjust Alpha sliders to change smoothing strength for each sensor type")
@@ -2466,7 +2780,7 @@ class Hand:
         samples, times, sample_rate, palm_accels, palm_gyros, palm_mags = self._readPalmMotionData(csv_filename)
         
         # Define beta values to test
-        beta_values = np.arange(0.01, 0.91, 0.01)
+        beta_values = np.arange(0.6, 0.91, 0.01)
         
         # Dictionary to store results for each beta
         beta_results = {}
@@ -2568,13 +2882,13 @@ class Hand:
             plot_lines.append(line)
             accel_lines.append(accel_line)
         
-        plt.tight_layout()
+        plt.tight_layout(pad=2.0)
         
         # Add controls - make room for sliders and dropdown
-        plt.subplots_adjust(bottom=0.25)
-        ax_beta_slider = plt.axes([0.1, 0.12, 0.8, 0.03])
-        ax_alpha_slider = plt.axes([0.1, 0.07, 0.8, 0.03])
-        ax_method_dropdown = plt.axes([0.1, 0.01, 0.2, 0.04])
+        plt.subplots_adjust(bottom=0.25, hspace=0.4, wspace=0.3)
+        ax_beta_slider = plt.axes([0.1, 0.15, 0.35, 0.03])
+        ax_alpha_slider = plt.axes([0.55, 0.15, 0.35, 0.03])
+        ax_method_dropdown = plt.axes([0.1, 0.02, 0.6, 0.08])
         
         # Beta slider
         beta_slider = Slider(ax_beta_slider, 'Beta', 0.01, 0.91, valinit=initial_beta, valstep=0.01)
@@ -2701,8 +3015,9 @@ class Hand:
         alpha_slider.on_changed(update_plot)
         method_radio.on_clicked(update_plot)
         
-        plt.suptitle(f'Interactive Beta Tuning Analysis', 
-                     fontsize=14, fontweight='bold', y=0.98)
+        # Add title at the top
+        plt.suptitle('Interactive Beta Tuning on Motion Data', 
+                     fontsize=16, y=0.98)
         
         plt.show()
 
@@ -2869,8 +3184,8 @@ class Hand:
                         fontsize=9)
         
         plt.tight_layout()
-        plt.suptitle(f'Set Beta Data Analysis - {self.quatSmoothingMethod.upper()} Smoothing\nFile: {csv_filename}', 
-                     fontsize=14, fontweight='bold', y=0.98)
+        plt.suptitle(f'Motion Data Analysis - {self.quatSmoothingMethod.upper()}', 
+                     fontsize=16, y=0.1)
         plt.subplots_adjust(top=0.90)
         
         # Save plot
@@ -2938,7 +3253,7 @@ class Hand:
         
         # > Test beta values on smoothed data to see quaternion stability
         # Define beta values to test
-        beta_values = np.arange(0.01, 0.91, 0.01)
+        beta_values = np.arange(0.6, 0.91, 0.01)
         
         # Dictionary to store results for each beta
         beta_results = {}
@@ -3004,7 +3319,7 @@ class Hand:
         # Create interactive plot
         print("Creating interactive calibration analysis plot...")
         
-        fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+        fig, axes = plt.subplots(2, 2, figsize=(8, 5))
         axes = axes.flatten()
         
         # Initial beta value
@@ -3072,7 +3387,7 @@ class Hand:
         axes[3].set_xlabel('Calibration Position')
         axes[3].set_ylabel('Standard Deviation (degrees)')
         axes[3].set_xticks(x_pos + width)
-        axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+        axes[3].set_xticklabels([name.title() for name in position_names], rotation=0)
         axes[3].legend()
         axes[3].grid(True, alpha=0.3)
         
@@ -3082,8 +3397,9 @@ class Hand:
         plt.subplots_adjust(bottom=0.3)
         ax_beta_slider = plt.axes([0.1, 0.17, 0.8, 0.03])
         ax_alpha_slider = plt.axes([0.1, 0.12, 0.8, 0.03])
-        ax_method_dropdown = plt.axes([0.1, 0.06, 0.2, 0.04])
-        ax_apply_button = plt.axes([0.4, 0.01, 0.2, 0.04])
+        ax_method_dropdown = plt.axes([0.1, 0.02, 0.6, 0.08])
+        ax_apply_button = plt.axes([0.75, 0.05, 0.2, 0.04])
+
         
         # Beta slider
         beta_slider = Slider(ax_beta_slider, 'Beta', 0.01, 0.91, valinit=initial_beta, valstep=0.01)
@@ -3241,7 +3557,7 @@ class Hand:
             axes[3].set_xlabel('Calibration Position')
             axes[3].set_ylabel('Standard Deviation (degrees)')
             axes[3].set_xticks(x_pos + width)
-            axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+            axes[3].set_xticklabels([name.title() for name in position_names], rotation=0)
             axes[3].legend()
             axes[3].grid(True, alpha=0.3)
             
@@ -3251,8 +3567,9 @@ class Hand:
         alpha_slider.on_changed(update_plot)
         method_radio.on_clicked(update_plot)
         
-        plt.suptitle('Interactive Calibration Beta Tuning Analysis', 
-                     fontsize=16, fontweight='bold', y=0.98)
+        # Add title at the top
+        plt.suptitle('Interactive Beta Tuning for Calibration Data', 
+                     fontsize=16, y=0.98)
         
         plt.show()
 
@@ -3411,7 +3728,7 @@ class Hand:
         axes[3].set_xlabel('Calibration Position')
         axes[3].set_ylabel('Standard Deviation (degrees)')
         axes[3].set_xticks(x_pos + width)
-        axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+        axes[3].set_xticklabels([name.title() for name in position_names], rotation=0)
         axes[3].legend()
         axes[3].grid(True, alpha=0.3)
         
@@ -3580,7 +3897,7 @@ class Hand:
             axes[3].set_xlabel('Calibration Position')
             axes[3].set_ylabel('Standard Deviation (degrees)')
             axes[3].set_xticks(x_pos + width)
-            axes[3].set_xticklabels([name.title() for name in position_names], rotation=45)
+            axes[3].set_xticklabels([name.title() for name in position_names], rotation=0)
             axes[3].legend()
             axes[3].grid(True, alpha=0.3)
             
@@ -3589,9 +3906,9 @@ class Hand:
         beta_slider.on_changed(update_plot)
         alpha_slider.on_changed(update_plot)
         method_radio.on_clicked(update_plot)
-        
-        plt.suptitle('Interactive Calibration Beta Tuning Analysis', 
-                     fontsize=16, fontweight='bold', y=0.98)
+
+        plt.suptitle('Interactive Beta Tuning',
+                     fontsize=16, y=0.1)
         
         plt.show()
 
@@ -3785,7 +4102,7 @@ class Hand:
         all_labels = ['Acc X', 'Acc Y', 'Acc Z', 'Roll', 'Pitch', 'Yaw']
         ax2.set_xticks(range(len(all_labels)))
         ax2.set_yticks(range(len(all_labels)))
-        ax2.set_xticklabels(all_labels, rotation=45)
+        ax2.set_xticklabels(all_labels, rotation=0)
         ax2.set_yticklabels(all_labels)
         
         # Add correlation values as text
@@ -4140,6 +4457,7 @@ class Hand:
             self.unsmoothedFrameList = original_unsmoothed_frames
             self.smoothedEulersList = original_smoothed_eulers
             self.unsmoothedEulersList = original_unsmoothed_eulers
+
             
             print(f"✓ Successfully loaded and plotted data from: {filename}")
             return True
