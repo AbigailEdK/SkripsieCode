@@ -10,7 +10,7 @@
 #include <BLE2902.h>
 
 // BLE service and characteristic UUIDs
-#define SERVICE_UUID        "12345678-1234-1234-1234-123456789abc"
+#define SERVICE_UUID     "12345678-1234-1234-1234-123456789abc"
 #define NOTIFY_CHAR_UUID "abcd1234-5678-90ab-cdef-1234567890ab"
 #define WRITE_CHAR_UUID  "abcd5678-1234-90ab-cdef-1234567890ab"
 

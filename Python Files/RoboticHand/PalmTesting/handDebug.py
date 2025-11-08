@@ -74,17 +74,17 @@ class Hand:
         # === SCALING ===
         self.wrist_scale = 0.015
         self.finger_scale = 0.01
-        self.madgBeta = 0.15  # Madgwick filter gain
+        self.madgBeta = 0.85  # Madgwick filter gain
         
         # === SMOOTHING PARAMETERS ===
-        self.quatAlpha = 0.1      # Smoothing alpha (EMA factor)
-        self.quatSmoothingMethod = 'ema'  # Smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
+        self.quatAlpha = 0.98      # Smoothing alpha (EMA factor)
+        self.quatSmoothingMethod = 'savgol'  # Smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
         
         # === RAW SENSOR SMOOTHING PARAMETERS ===
-        self.accelAlpha = 0.1       # Accelerometer smoothing alpha
-        self.gyroAlpha = 0.1        # Gyroscope smoothing alpha  
-        self.magAlpha = 0.1         # Magnetometer smoothing alpha
-        self.rawSmoothingMethod = 'ema'  # Raw sensor smoothing method
+        self.accelAlpha = 0.98       # Accelerometer smoothing alpha
+        self.gyroAlpha = 0.98        # Gyroscope smoothing alpha  
+        self.magAlpha = 0.98         # Magnetometer smoothing alpha
+        self.rawSmoothingMethod = 'savgol'  # Raw sensor smoothing method
         
         # === LIVE SMOOTHING STATE ===
         self._live_smoothing_initialized = False  # Will be set to True by _initLiveSmoothing()
@@ -121,6 +121,7 @@ class Hand:
         self.calibrated = False
         self.firstRun = True
         self.firstRunTest = True
+        self.Plotting = False
 
         # todo Add third calibration routine just for thumb movements
         self.fingerQuats_Thumb_Splay= np.array([0, 0, 0, 1], dtype=np.float64)
@@ -160,17 +161,22 @@ class Hand:
         # === SET FILTER PARAMETERS FOR LIVE RUNNING ===
         self.madgBeta = 0.85
 
-        # === SET EULER SMOOTHING PARAMETERS FOR LIVE RUNNING ===
+        # === SET EULER SMOOTHING PARAMETERS FOR CALIBRATION ===
         self.quatSmoothingMethod = 'savgol'
-        self.quatAlpha = 0.95
+        self.quatAlpha = 0.98
 
         # === SET RAW SENSOR SMOOTHING PARAMETERS FOR LIVE RUNNING ===
         self.rawSmoothingMethod = 'savgol'
-        self.accelAlpha = 0.8
-        self.magAlpha = 0.88
-        self.gyroAlpha = 0.93
+        self.accelAlpha = 0.98
+        self.magAlpha = 0.98
+        self.gyroAlpha = 0.98
 
         self._runCalibrations(flatSamples, flatTimes, rightSamples, rightTimes, leftSamples, leftTimes, upsideDownSamples, upsideDownTimes)
+        
+        # === RESET EULER SMOOTHING PARAMETERS FOR LIVE RUNNING ===
+        self.quatAlpha = 0.98
+        self._reset_filters()
+        self.resetAllSmoothing()
 
     def setAnchors(self):
         # Set anchor points for the hand model based on calibrated positions
@@ -404,6 +410,11 @@ class Hand:
             if self.debug:
                 print(f"Error processing frame: {e}")
 
+    # Backwards-compatible wrapper for older scripts that call _process_packet
+    def _process_packet(self, frame, runtype="Normal"):
+        """Compatibility wrapper for older caller names."""
+        return self._processFrame(frame, runtype)
+
     # * Split a single flattened data frame into palm and 5 finger arrays.
     def _unwrapFrame(self, frame):
         """
@@ -425,17 +436,49 @@ class Hand:
         # fingers = frame[9:].reshape(5, 6)
 
         return P, fingers
+
+    # Backwards-compatible wrapper (some debug scripts use snake_case names)
+    def _unwrap_packet(self, frame):
+        """Compatibility wrapper for older caller names."""
+        return self._unwrapFrame(frame)
     
     def _smoothRawData(self, frame):
-        if self.rawSmoothingMethod == 'ema':
+        """
+        Smooth a single incoming frame (1D array). For Savitzky-Golay we
+        apply per-sensor alphas for accel/gyro/mag on the palm (first 9
+        values) and leave remaining values (e.g. finger data) unchanged.
+        """
+        method = self.rawSmoothingMethod
+
+        if method == 'ema':
             smoothedFrame = self._smoothWithEMA(frame)
-        elif self.rawSmoothingMethod == 'kalman':
+        elif method == 'kalman':
             smoothedFrame = self._smoothWithKalman(frame)
-        elif self.rawSmoothingMethod == 'savgol':
-            smoothedFrame = self._smoothWithSavgol(frame)
-        elif self.rawSmoothingMethod == 'gaussian':
+        elif method == 'savgol':
+            # If frame contains at least palm (9 values), split palm sensors
+            frame = np.asarray(frame)
+            if frame.size >= 9:
+                palm = frame[:9]
+                rest = frame[9:]
+
+                accel = np.asarray(palm[0:3])
+                gyro = np.asarray(palm[3:6])
+                mag = np.asarray(palm[6:9])
+
+                # Use per-sensor alphas for Savgol live smoothing buffers
+                accel_s = self._smoothWithSavgol(accel, self.accelAlpha, data_type='raw_sensors')
+                gyro_s = self._smoothWithSavgol(gyro, self.gyroAlpha, data_type='raw_sensors')
+                mag_s = self._smoothWithSavgol(mag, self.magAlpha, data_type='raw_sensors')
+
+                smoothed_palm = np.concatenate((accel_s, gyro_s, mag_s))
+                # Reassemble full frame
+                smoothedFrame = np.concatenate((smoothed_palm, rest))
+            else:
+                # Small frame - just apply scalar Savgol buffer
+                smoothedFrame = self._smoothWithSavgol(frame, data_type='raw_sensors')
+        elif method == 'gaussian':
             smoothedFrame = self._smoothWithGaussian(frame)
-        elif self.rawSmoothingMethod == 'median':
+        elif method == 'median':
             smoothedFrame = self._smoothWithMedian(frame)
         else:
             raise ValueError(f"Unknown raw smoothing method: {self.rawSmoothingMethod}")
@@ -645,6 +688,8 @@ class Hand:
     def _smoothEulers(self, eulers):
         alpha = self.quatAlpha
 
+        eulers = [np.unwrap(euler) for euler in eulers]  # unwrap to prevent 180 jumps
+
         if self.quatSmoothingMethod == 'ema':
             self.smoothedEulers = self._smoothWithEMA(eulers, alpha)
         elif self.quatSmoothingMethod == 'kalman':
@@ -836,6 +881,228 @@ class Hand:
         ax.set_box_aspect([1,1,1])
 
         ax.legend()
+        plt.show()
+
+    # --------------------------------------------------------
+    # Savitzky-Golay specific tuning functions (additive)
+    # --------------------------------------------------------
+    def tune_savgol_raw(self, filename):
+        """
+        Interactive Savitzky-Golay tuner for raw palm sensor data (accelerometer, gyroscope, magnetometer).
+        Loads recorded data via self._readPalmMotionData(filename) and presents sliders to
+        choose window length and polynomial order per sensor. Saves chosen parameters to
+        self.raw_savgol_params = {'acc': (win, poly), 'gyro': (...), 'mag': (...)} and sets
+        self.rawSmoothingMethod = 'savgol'.
+        """
+        samples, times, sample_rate, acc_data, gyro_data, mag_data = self._readPalmMotionData(filename)
+
+        # basic validation
+        n = len(times)
+        if n < 5:
+            print(f"Not enough samples ({n}) in {filename} for SavGol tuning")
+            return
+
+        # initial values
+        init_win = min(11, n if n % 2 == 1 else n - 1)
+        if init_win < 3:
+            init_win = 3
+        init_poly = min(3, init_win - 1)
+
+        # create plots: 3x3 grid (sensor types x axes)
+        fig, axes = plt.subplots(3, 3, figsize=(14, 10))
+        sensor_data = [acc_data, gyro_data, mag_data]
+        sensor_names = ['Accelerometer', 'Gyroscope', 'Magnetometer']
+        axis_names = ['X', 'Y', 'Z']
+        colors = ['red', 'green', 'blue']
+
+        # initial smoothed outputs
+        smoothed = []
+        for s in sensor_data:
+            s_s = np.zeros_like(s)
+            for a in range(3):
+                try:
+                    s_s[:, a] = savgol_filter(s[:, a], init_win, init_poly)
+                except Exception:
+                    s_s[:, a] = s[:, a]
+            smoothed.append(s_s)
+
+        # plot raw + smoothed lines and keep references
+        smooth_lines = []
+        for col in range(3):
+            for row in range(3):
+                ax = axes[row, col]
+                ax.plot(times, sensor_data[col][:, row], color=colors[row], linewidth=1, alpha=0.25)
+                ln, = ax.plot(times, smoothed[col][:, row], color=colors[row], linewidth=2)
+                ax.set_title(f"{sensor_names[col]} {axis_names[row]}")
+                ax.grid(True, alpha=0.3)
+                smooth_lines.append(ln)
+
+        plt.tight_layout()
+        plt.subplots_adjust(bottom=0.28)
+
+        # Sliders: window length and poly order per sensor
+        ax_win_acc = plt.axes([0.08, 0.18, 0.28, 0.03])
+        ax_poly_acc = plt.axes([0.08, 0.13, 0.28, 0.03])
+        ax_win_gyro = plt.axes([0.36, 0.18, 0.28, 0.03])
+        ax_poly_gyro = plt.axes([0.36, 0.13, 0.28, 0.03])
+        ax_win_mag = plt.axes([0.64, 0.18, 0.28, 0.03])
+        ax_poly_mag = plt.axes([0.64, 0.13, 0.28, 0.03])
+
+        win_acc_slider = Slider(ax_win_acc, 'Acc Window', 3, max(3, n if n % 2 == 1 else n-1), valinit=init_win, valstep=2)
+        poly_acc_slider = Slider(ax_poly_acc, 'Acc Poly', 0, max(1, init_poly), valinit=init_poly, valstep=1)
+        win_gyro_slider = Slider(ax_win_gyro, 'Gyro Window', 3, max(3, n if n % 2 == 1 else n-1), valinit=init_win, valstep=2)
+        poly_gyro_slider = Slider(ax_poly_gyro, 'Gyro Poly', 0, max(1, init_poly), valinit=init_poly, valstep=1)
+        win_mag_slider = Slider(ax_win_mag, 'Mag Window', 3, max(3, n if n % 2 == 1 else n-1), valinit=init_win, valstep=2)
+        poly_mag_slider = Slider(ax_poly_mag, 'Mag Poly', 0, max(1, init_poly), valinit=init_poly, valstep=1)
+
+        # Apply button
+        ax_apply = plt.axes([0.82, 0.04, 0.14, 0.05])
+        apply_btn = Button(ax_apply, 'Apply SavGol')
+
+        def update_plots(val):
+            # read sliders
+            w_acc = int(win_acc_slider.val)
+            p_acc = int(poly_acc_slider.val)
+            w_gyro = int(win_gyro_slider.val)
+            p_gyro = int(poly_gyro_slider.val)
+            w_mag = int(win_mag_slider.val)
+            p_mag = int(poly_mag_slider.val)
+
+            # enforce odd window lengths
+            if w_acc % 2 == 0:
+                w_acc += 1
+            if w_gyro % 2 == 0:
+                w_gyro += 1
+            if w_mag % 2 == 0:
+                w_mag += 1
+
+            param_list = [ (w_acc, p_acc), (w_gyro, p_gyro), (w_mag, p_mag) ]
+
+            # apply and update lines
+            idx = 0
+            for col in range(3):
+                w, p = param_list[col]
+                for axis in range(3):
+                    try:
+                        y = savgol_filter(sensor_data[col][:, axis], w, p)
+                    except Exception:
+                        y = sensor_data[col][:, axis]
+                    smooth_lines[idx].set_ydata(y)
+                    idx += 1
+
+            fig.canvas.draw_idle()
+
+        def apply_settings(event):
+            # Save chosen parameters to instance variables
+            self.raw_savgol_params = {
+                'acc': (int(win_acc_slider.val) | 1, int(poly_acc_slider.val)),
+                'gyro': (int(win_gyro_slider.val) | 1, int(poly_gyro_slider.val)),
+                'mag': (int(win_mag_slider.val) | 1, int(poly_mag_slider.val))
+            }
+            self.rawSmoothingMethod = 'savgol'
+            print("Applied SavGol raw params:", self.raw_savgol_params)
+            # provide visual feedback
+            ax_apply.set_facecolor('lightgreen')
+            fig.canvas.draw()
+
+        # wire up
+        win_acc_slider.on_changed(update_plots)
+        poly_acc_slider.on_changed(update_plots)
+        win_gyro_slider.on_changed(update_plots)
+        poly_gyro_slider.on_changed(update_plots)
+        win_mag_slider.on_changed(update_plots)
+        poly_mag_slider.on_changed(update_plots)
+        apply_btn.on_clicked(apply_settings)
+
+        fig.suptitle('Savitzky-Golay Tuning - Raw Palm Sensors', fontsize=14)
+        plt.show()
+
+    def tune_savgol_euler(self, csv_filename):
+        """
+        Interactive Savitzky-Golay tuner for Euler angles derived from recorded quaternion data.
+        Loads recorded motion data, processes it to quaternions (using existing processing path),
+        converts to Euler angles, presents sliders to choose window length and poly order and
+        saves chosen parameters to self.euler_savgol_params = {'window':w, 'poly':p}.
+        """
+        # Use existing pipeline to generate quaternions from the CSV samples
+        samples, times, sample_rate, palm_accels, palm_gyros, palm_mags = self._readPalmMotionData(csv_filename)
+
+        # Ensure calibration exists before processing
+        try:
+            self._calibrateFromCSV(r"H:\Y4 S2\Skripsie\SkripsieCode\Python Files\RoboticHand\palm_calibration.csv")
+        except Exception:
+            pass
+
+        # Process samples through existing pipeline to populate self.betaTestQuaternions
+        self._reset_filters()
+        self.betaTestQuaternions = []
+        self._processSamples(samples, times)
+        quats = np.array(self.betaTestQuaternions)
+        if quats.size == 0:
+            print("No quaternions were produced from samples; aborting Euler SavGol tuning.")
+            return
+
+        # Convert to Euler angles (YZX as elsewhere)
+        rotations = R.from_quat(quats)
+        eulers = rotations.as_euler('YZX', degrees=True)  # columns: yaw, pitch, roll
+
+        n = len(times)
+        if n < 5:
+            print(f"Not enough samples ({n}) for SavGol tuning on Euler data")
+            return
+
+        init_win = min(11, n if n % 2 == 1 else n - 1)
+        init_poly = min(3, init_win - 1)
+
+        fig, ax = plt.subplots(3, 1, figsize=(12, 8), sharex=True)
+        labels = ['Yaw', 'Pitch', 'Roll']
+        colors = ['r', 'g', 'b']
+
+        smooth_lines = []
+        for i in range(3):
+            ax[i].plot(times, eulers[:, i], color=colors[i], alpha=0.25)
+            ln, = ax[i].plot(times, savgol_filter(eulers[:, i], init_win, init_poly), color=colors[i], linewidth=2)
+            ax[i].set_ylabel(labels[i])
+            ax[i].grid(True, alpha=0.3)
+            smooth_lines.append(ln)
+
+        plt.tight_layout()
+        plt.subplots_adjust(bottom=0.25)
+
+        ax_win = plt.axes([0.12, 0.12, 0.5, 0.03])
+        ax_poly = plt.axes([0.12, 0.06, 0.5, 0.03])
+        win_slider = Slider(ax_win, 'Window', 3, max(3, n if n % 2 == 1 else n-1), valinit=init_win, valstep=2)
+        poly_slider = Slider(ax_poly, 'Poly', 0, max(1, init_poly), valinit=init_poly, valstep=1)
+
+        ax_apply = plt.axes([0.66, 0.06, 0.2, 0.06])
+        apply_btn = Button(ax_apply, 'Apply SavGol Euler')
+
+        def update(val):
+            w = int(win_slider.val)
+            p = int(poly_slider.val)
+            if w % 2 == 0:
+                w += 1
+            for i in range(3):
+                try:
+                    y = savgol_filter(eulers[:, i], w, p)
+                except Exception:
+                    y = eulers[:, i]
+                smooth_lines[i].set_ydata(y)
+            fig.canvas.draw_idle()
+
+        def apply_euler(event):
+            w = int(win_slider.val) | 1
+            p = int(poly_slider.val)
+            self.euler_savgol_params = {'window': w, 'poly': p}
+            print("Applied Euler SavGol params:", self.euler_savgol_params)
+            ax_apply.set_facecolor('lightgreen')
+            fig.canvas.draw()
+
+        win_slider.on_changed(update)
+        poly_slider.on_changed(update)
+        apply_btn.on_clicked(apply_euler)
+
+        fig.suptitle('Savitzky-Golay Tuning - Euler Angles', fontsize=14)
         plt.show()
 
     # * Reset Madgwick filters to identity.
@@ -1747,7 +2014,11 @@ Position Summary:
         Returns:
             smoothed_data: np.array of shape (39,)
         """
-        return self._applyLiveSmoothing(raw_sensor_data, self.rawSmoothingMethod, 'raw_sensors')
+        # Respect explicit method/alpha if provided, otherwise use raw defaults
+        if method is None:
+            method = self.rawSmoothingMethod
+        # alpha may be None to allow the underlying method to choose defaults
+        return self._applyLiveSmoothing(raw_sensor_data, method, alpha, 'raw_sensors')
     
     def smoothEulerAngles(self, euler_angles, method=None, alpha=None):
         """
@@ -2499,6 +2770,522 @@ Position Summary:
     # * Calibrate raw motion data with interactive smoothing parameter tuning; set parameters for class
     def calibrateRawMotionData(self, filename):
         samples, times, sample_rate, acc_data, gyro_data, mag_data = self._readPalmMotionData(filename)
+
+        def apply_smoothing_to_sensor_data(data, alpha, method='ema', window_size=5, poly_order=None):
+            """
+            Apply different smoothing methods to multi-axis sensor data
+            Args:
+                data: numpy array of shape (n_samples, 3) for X, Y, Z axes
+                alpha: smoothing parameter (interpretation depends on method)
+                method: smoothing method ('ema', 'kalman', 'savgol', 'gaussian', 'median')
+                window_size: window size for applicable methods
+                poly_order: polynomial order for Savgol (optional)
+            Returns:
+                smoothed_data: numpy array of same shape as input
+            """
+            smoothed_data = np.zeros_like(data)
+
+            # Apply smoothing to each axis independently
+            for axis in range(3):  # X, Y, Z axes
+                axis_data = data[:, axis]
+
+                if method == 'ema':
+                    # Exponential Moving Average
+                    smoothed_data[0, axis] = axis_data[0]
+                    for t in range(1, len(axis_data)):
+                        smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+
+                elif method == 'kalman':
+                    # Simple 1D Kalman filter
+                    Q = (1 - alpha) * 0.1  # Process noise
+                    R = alpha * 0.1         # Measurement noise
+
+                    x = axis_data[0]  # Initial state
+                    P = 1.0           # Initial error covariance
+
+                    smoothed_data[0, axis] = x
+
+                    for t in range(1, len(axis_data)):
+                        # Predict
+                        P = P + Q
+
+                        # Update
+                        K = P / (P + R)  # Kalman gain
+                        x = x + K * (axis_data[t] - x)
+                        P = (1 - K) * P
+
+                        smoothed_data[t, axis] = x
+
+                elif method == 'savgol':
+                    # Savitzky-Golay filter
+                    try:
+                        window_length = window_size if window_size is not None else max(3, min(int(alpha * 50) + 1, len(axis_data) // 2))
+                        window_length = int(window_length)
+                        if window_length % 2 == 0:
+                            window_length += 1
+                        # Ensure window length is valid
+                        if window_length >= len(axis_data):
+                            window_length = len(axis_data) - 1
+                            if window_length % 2 == 0:
+                                window_length -= 1
+                        window_length = max(3, window_length)
+
+                        if poly_order is None:
+                            poly = min(3, window_length - 1)
+                        else:
+                            poly = int(poly_order)
+                            poly = max(0, min(poly, window_length - 1))
+
+                        smoothed_data[:, axis] = savgol_filter(axis_data, window_length, poly)
+                    except Exception as e:
+                        print(f"Savgol filter error: {e}, using EMA fallback")
+                        # Fallback to EMA
+                        smoothed_data[0, axis] = axis_data[0]
+                        for t in range(1, len(axis_data)):
+                            smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+
+                elif method == 'gaussian':
+                    # Gaussian filter
+                    sigma = alpha * 5  # Convert alpha to sigma
+                    smoothed_data[:, axis] = ndimage.gaussian_filter1d(axis_data, sigma)
+
+                elif method == 'median':
+                    # Median filter followed by EMA
+                    try:
+                        kernel_size = max(3, int(alpha * 20) + 1)
+                        if kernel_size % 2 == 0:
+                            kernel_size += 1
+                        # Ensure kernel size is valid
+                        kernel_size = min(kernel_size, len(axis_data))
+                        if kernel_size % 2 == 0:
+                            kernel_size -= 1
+                        kernel_size = max(3, kernel_size)
+
+                        median_filtered = medfilt(axis_data, kernel_size)
+
+                        # Apply EMA to median filtered data
+                        ema_alpha = 0.1
+                        smoothed_data[0, axis] = median_filtered[0]
+                        for t in range(1, len(median_filtered)):
+                            smoothed_data[t, axis] = ema_alpha * median_filtered[t] + (1 - ema_alpha) * smoothed_data[t-1, axis]
+                    except Exception as e:
+                        print(f"Median filter error: {e}, using EMA fallback")
+                        # Fallback to EMA
+                        smoothed_data[0, axis] = axis_data[0]
+                        for t in range(1, len(axis_data)):
+                            smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+
+                else:
+                    # Default to EMA if method not recognized
+                    smoothed_data[0, axis] = axis_data[0]
+                    for t in range(1, len(axis_data)):
+                        smoothed_data[t, axis] = alpha * axis_data[t] + (1 - alpha) * smoothed_data[t-1, axis]
+
+            return smoothed_data
+
+        # Create interactive plot
+        print("Creating interactive plot...")
+
+        fig, axes = plt.subplots(3, 3, figsize=(15, 10))
+
+        # Initial smoothing parameters
+        initial_acc_alpha = 0.1
+        initial_gyro_alpha = 0.1
+        initial_mag_alpha = 0.1
+        initial_method = 'ema'
+
+        # Apply initial smoothing
+        acc_smoothed = apply_smoothing_to_sensor_data(acc_data, initial_acc_alpha, initial_method)
+        gyro_smoothed = apply_smoothing_to_sensor_data(gyro_data, initial_gyro_alpha, initial_method)
+        mag_smoothed = apply_smoothing_to_sensor_data(mag_data, initial_mag_alpha, initial_method)
+
+        # Create plot lines for raw and smoothed data
+        plot_lines_raw = []
+        plot_lines_smooth = []
+
+        # Sensor data organization: columns=sensors, rows=axes
+        sensor_data = [acc_data, gyro_data, mag_data]
+        sensor_smoothed = [acc_smoothed, gyro_smoothed, mag_smoothed]
+        sensor_names = ['Accelerometer', 'Gyroscope', 'Magnetometer']
+        sensor_units = ['Acceleration (g)', 'Angular Velocity (deg/s)', 'Magnetic Field (µT)']
+        axis_names = ['X', 'Y', 'Z']
+        colors = ['red', 'green', 'blue']
+
+        for col in range(3):  # Sensor type (columns)
+            for row in range(3):  # Axis (rows)
+                ax = axes[row, col]
+
+                # Plot raw data with much lower alpha (fainter)
+                line_raw, = ax.plot(times, sensor_data[col][:, row], 
+                                  color=colors[row], linewidth=1, alpha=0.15, 
+                                  label=f'Raw {axis_names[row]}')
+
+                # Plot smoothed data
+                line_smooth, = ax.plot(times, sensor_smoothed[col][:, row], 
+                                     color=colors[row], linewidth=2, 
+                                     label=f'Smoothed {axis_names[row]}')
+
+                plot_lines_raw.append(line_raw)
+                plot_lines_smooth.append(line_smooth)
+
+                ax.set_title(f'{sensor_names[col]} {axis_names[row]}')
+                ax.set_xlabel('Time (s)')
+                ax.set_ylabel(sensor_units[col])
+                ax.grid(True, alpha=0.3)
+                ax.legend()
+
+        plt.tight_layout(pad=2.0)
+
+        # Add controls - make room for sliders and controls
+        plt.subplots_adjust(bottom=0.25, hspace=0.4, wspace=0.3)
+
+        # Accelerometer controls
+        ax_acc_slider = plt.axes([0.1, 0.15, 0.2, 0.03])
+        acc_slider = Slider(ax_acc_slider, 'Acc Alpha', 0.01, 1.0, valinit=initial_acc_alpha, valstep=0.01)
+
+        # Gyroscope controls  
+        ax_gyro_slider = plt.axes([0.4, 0.15, 0.2, 0.03])
+        gyro_slider = Slider(ax_gyro_slider, 'Gyro Alpha', 0.01, 1.0, valinit=initial_gyro_alpha, valstep=0.01)
+
+        # Magnetometer controls
+        ax_mag_slider = plt.axes([0.7, 0.15, 0.2, 0.03])
+        mag_slider = Slider(ax_mag_slider, 'Mag Alpha', 0.01, 1.0, valinit=initial_mag_alpha, valstep=0.01)
+
+        # Smoothing method selection
+        ax_method_radio = plt.axes([0.1, 0.02, 0.6, 0.08])
+        smoothing_methods = ['ema', 'kalman', 'savgol', 'gaussian', 'median']
+        method_radio = RadioButtons(ax_method_radio, smoothing_methods, active=0)
+
+        # Apply Settings button
+        ax_apply_button = plt.axes([0.75, 0.05, 0.2, 0.04])
+        apply_button = Button(ax_apply_button, 'Apply Settings')
+
+        # Track current method
+        current_method_state = {'method': 'ema'}
+
+        def update_plots(val=None):
+            """Update all plots with new smoothing parameters"""
+            current_method = current_method_state['method']
+
+            # Get current slider values
+            acc_alpha = acc_slider.val
+            gyro_alpha = gyro_slider.val
+            mag_alpha = mag_slider.val
+
+            try:
+                # Apply smoothing with current parameters
+                acc_smooth_new = apply_smoothing_to_sensor_data(acc_data, acc_alpha, current_method)
+                gyro_smooth_new = apply_smoothing_to_sensor_data(gyro_data, gyro_alpha, current_method)
+                mag_smooth_new = apply_smoothing_to_sensor_data(mag_data, mag_alpha, current_method)
+
+                # Update plot data
+                sensor_smooth_new = [acc_smooth_new, gyro_smooth_new, mag_smooth_new]
+
+                line_idx = 0
+                for col in range(3):  # Sensor type (columns)
+                    for row in range(3):  # Axis (rows)
+                        # Update smoothed line
+                        plot_lines_smooth[line_idx].set_ydata(sensor_smooth_new[col][:, row])
+                        line_idx += 1
+
+                # Redraw
+                fig.canvas.draw_idle()
+            except Exception as e:
+                print(f"Error updating plots: {e}")
+
+        def method_changed(label):
+            """Handle smoothing method change"""
+            current_method_state['method'] = label
+            update_plots()
+
+        def apply_settings(event):
+            """Save current smoothing settings to Hand instance variables"""
+            # Get current values from sliders and method selection
+            self.accelAlpha = acc_slider.val
+            self.gyroAlpha = gyro_slider.val
+            self.magAlpha = mag_slider.val
+            self.rawSmoothingMethod = current_method_state['method']
+
+            print(f"\n=== RAW SENSOR SMOOTHING SETTINGS APPLIED ===")
+            print(f"Accelerometer Alpha: {self.accelAlpha:.3f}")
+            print(f"Gyroscope Alpha: {self.gyroAlpha:.3f}")
+            print(f"Magnetometer Alpha: {self.magAlpha:.3f}")
+            print(f"Smoothing Method: {self.rawSmoothingMethod}")
+            print("Settings saved to Hand instance variables.")
+
+            # Update button color to indicate settings were applied
+            ax_apply_button.set_facecolor('lightgreen')
+            fig.canvas.draw()
+
+            # Close the plot after a short delay to show the green button
+            import threading
+            def close_plot():
+                import time
+                time.sleep(0.5)  # Brief delay to show the green button
+                plt.close(fig)
+
+            threading.Thread(target=close_plot, daemon=True).start()
+
+        # Connect callbacks
+        acc_slider.on_changed(update_plots)
+        gyro_slider.on_changed(update_plots)
+        mag_slider.on_changed(update_plots)
+        method_radio.on_clicked(method_changed)
+        apply_button.on_clicked(apply_settings)
+
+    def tune_savgol_raw(self, filename):
+        """
+        Interactive Savitzky-Golay tuner for raw palm sensor data (accelerometer, gyro, magnetometer).
+        Adjust window length and polynomial order per sensor type and preview results.
+
+        Saves chosen parameters to self.raw_savgol_params = {
+            'accel': {'window': w, 'poly': p},
+            'gyro': {'window': w, 'poly': p},
+            'mag': {'window': w, 'poly': p}
+        }
+        """
+        from scipy.signal import savgol_filter
+
+        samples, times, sample_rate, acc_data, gyro_data, mag_data = self._readPalmMotionData(filename)
+
+        # defaults
+        init_win = 11
+        init_poly = 2
+
+        fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
+        plt.subplots_adjust(bottom=0.25)
+
+        # plot raw data (each axis) and smoothed lines
+        raw_lines = []
+        smooth_lines = []
+        titles = ['Accelerometer (g)', 'Gyroscope (deg/s)', 'Magnetometer (µT)']
+        data_sets = [acc_data, gyro_data, mag_data]
+
+        for i, ax in enumerate(axes):
+            ds = data_sets[i]
+            ax.plot(times, ds[:, 0], color='r', alpha=0.2)
+            ax.plot(times, ds[:, 1], color='g', alpha=0.2)
+            ax.plot(times, ds[:, 2], color='b', alpha=0.2)
+
+            l_r, = ax.plot(times, ds[:, 0], color='r', linewidth=2, label='X (smoothed)')
+            l_g, = ax.plot(times, ds[:, 1], color='g', linewidth=2, label='Y (smoothed)')
+            l_b, = ax.plot(times, ds[:, 2], color='b', linewidth=2, label='Z (smoothed)')
+            smooth_lines.append((l_r, l_g, l_b))
+
+            ax.set_ylabel(titles[i])
+            ax.grid(True, alpha=0.3)
+            ax.legend()
+
+        axes[-1].set_xlabel('Time (s)')
+
+        # Slider axes
+        ax_win_acc = plt.axes([0.12, 0.12, 0.3, 0.03])
+        ax_poly_acc = plt.axes([0.12, 0.08, 0.3, 0.03])
+
+        ax_win_gyro = plt.axes([0.55, 0.12, 0.3, 0.03])
+        ax_poly_gyro = plt.axes([0.55, 0.08, 0.3, 0.03])
+
+        ax_win_mag = plt.axes([0.12, 0.03, 0.3, 0.03])
+        ax_poly_mag = plt.axes([0.55, 0.03, 0.3, 0.03])
+
+        win_acc_slider = Slider(ax_win_acc, 'Acc Win', 3, min(201, max(3, len(times)-1)), valinit=init_win, valstep=2)
+        poly_acc_slider = Slider(ax_poly_acc, 'Acc Poly', 0, 10, valinit=init_poly, valstep=1)
+
+        win_gyro_slider = Slider(ax_win_gyro, 'Gyro Win', 3, min(201, max(3, len(times)-1)), valinit=init_win, valstep=2)
+        poly_gyro_slider = Slider(ax_poly_gyro, 'Gyro Poly', 0, 10, valinit=init_poly, valstep=1)
+
+        win_mag_slider = Slider(ax_win_mag, 'Mag Win', 3, min(201, max(3, len(times)-1)), valinit=init_win, valstep=2)
+        poly_mag_slider = Slider(ax_poly_mag, 'Mag Poly', 0, 10, valinit=init_poly, valstep=1)
+
+        apply_ax = plt.axes([0.86, 0.02, 0.12, 0.05])
+        apply_btn = Button(apply_ax, 'Apply')
+
+        def update(_=None):
+            try:
+                # accel
+                w_a = int(win_acc_slider.val)
+                if w_a % 2 == 0:
+                    w_a += 1
+                p_a = int(poly_acc_slider.val)
+                p_a = min(p_a, w_a-1)
+
+                # gyro
+                w_g = int(win_gyro_slider.val)
+                if w_g % 2 == 0:
+                    w_g += 1
+                p_g = int(poly_gyro_slider.val)
+                p_g = min(p_g, w_g-1)
+
+                # mag
+                w_m = int(win_mag_slider.val)
+                if w_m % 2 == 0:
+                    w_m += 1
+                p_m = int(poly_mag_slider.val)
+                p_m = min(p_m, w_m-1)
+
+                # compute smoothed for each
+                a_s = np.zeros_like(acc_data)
+                g_s = np.zeros_like(gyro_data)
+                m_s = np.zeros_like(mag_data)
+
+                for ax_i in range(3):
+                    a_s[:, ax_i] = savgol_filter(acc_data[:, ax_i], w_a, p_a) if len(acc_data) >= w_a else acc_data[:, ax_i]
+                    g_s[:, ax_i] = savgol_filter(gyro_data[:, ax_i], w_g, p_g) if len(gyro_data) >= w_g else gyro_data[:, ax_i]
+                    m_s[:, ax_i] = savgol_filter(mag_data[:, ax_i], w_m, p_m) if len(mag_data) >= w_m else mag_data[:, ax_i]
+
+                # update plot lines
+                for i, (lr, lg, lb) in enumerate(smooth_lines):
+                    if i == 0:
+                        lr.set_ydata(a_s[:, 0]); lg.set_ydata(a_s[:, 1]); lb.set_ydata(a_s[:, 2])
+                    elif i == 1:
+                        lr.set_ydata(g_s[:, 0]); lg.set_ydata(g_s[:, 1]); lb.set_ydata(g_s[:, 2])
+                    else:
+                        lr.set_ydata(m_s[:, 0]); lg.set_ydata(m_s[:, 1]); lb.set_ydata(m_s[:, 2])
+
+                fig.canvas.draw_idle()
+            except Exception as e:
+                print(f"Savgol update error: {e}")
+
+        def apply_settings(event):
+            # Save to instance variables
+            w_a = int(win_acc_slider.val); p_a = int(poly_acc_slider.val)
+            if w_a % 2 == 0: w_a += 1
+            p_a = min(p_a, w_a-1)
+
+            w_g = int(win_gyro_slider.val); p_g = int(poly_gyro_slider.val)
+            if w_g % 2 == 0: w_g += 1
+            p_g = min(p_g, w_g-1)
+
+            w_m = int(win_mag_slider.val); p_m = int(poly_mag_slider.val)
+            if w_m % 2 == 0: w_m += 1
+            p_m = min(p_m, w_m-1)
+
+            self.raw_savgol_params = {
+                'accel': {'window': w_a, 'poly': p_a},
+                'gyro': {'window': w_g, 'poly': p_g},
+                'mag': {'window': w_m, 'poly': p_m}
+            }
+            print("Saved raw Savitzky-Golay parameters:", self.raw_savgol_params)
+            apply_ax.set_facecolor('lightgreen')
+            fig.canvas.draw()
+
+        # connect
+        win_acc_slider.on_changed(update)
+        poly_acc_slider.on_changed(update)
+        win_gyro_slider.on_changed(update)
+        poly_gyro_slider.on_changed(update)
+        win_mag_slider.on_changed(update)
+        poly_mag_slider.on_changed(update)
+        apply_btn.on_clicked(apply_settings)
+
+        update()
+        plt.show()
+
+    def tune_savgol_euler(self, csv_filename):
+        """
+        Interactive Savitzky-Golay tuner for Euler angles derived from quaternion processing.
+        Adjust window length and polynomial order (applied to each Euler axis) and preview results.
+
+        Saves chosen parameters to self.euler_savgol_params = {'window': w, 'poly': p}
+        """
+        from scipy.signal import savgol_filter
+        # Process data with current beta to produce Euler angles (calibrated if available)
+        import time
+
+        samples, times, sample_rate, palm_accels, palm_gyros, palm_mags = self._readPalmMotionData(csv_filename)
+
+        # Ensure calibration loaded
+        if not self.calibrated:
+            try:
+                self._calibrateFromCSV(r"palm_calibration.csv")
+            except Exception:
+                pass
+
+        # Process samples with current beta
+        self._reset_filters()
+        self.betaTestQuaternions = []
+        self._processSamples(samples, times)
+        quats = np.array(self.betaTestQuaternions)
+
+        if quats.size == 0:
+            print("No quaternion output produced; aborting Euler SavGol tuner.")
+            return
+
+        rotations = R.from_quat(quats)
+        eulers = rotations.as_euler('YZX', degrees=True)
+
+        # If calibrated, transform to calibrated frame
+        if self.calibrated:
+            calib_quats = []
+            for q in quats:
+                calib_rot = self.palmQuat_Calibrated_RotObj_inv * R.from_quat(q)
+                calib_quats.append(calib_rot.as_quat())
+            calib_quats = np.array(calib_quats)
+            calib_eulers = R.from_quat(calib_quats).as_euler('YZX', degrees=True)
+        else:
+            calib_eulers = eulers.copy()
+
+        times = np.array(times)
+
+        # Interactive plot
+        fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
+        plt.subplots_adjust(bottom=0.25)
+
+        lines = []
+        labels = ['Yaw (Z)', 'Pitch (Y)', 'Roll (X)']
+        colors = ['r', 'g', 'b']
+        for i, ax in enumerate(axes):
+            ax.plot(times, calib_eulers[:, i], color=colors[i], alpha=0.2, label='raw')
+            l, = ax.plot(times, calib_eulers[:, i], color=colors[i], linewidth=2, label='smoothed')
+            lines.append(l)
+            ax.set_ylabel(labels[i])
+            ax.grid(True, alpha=0.3)
+
+        axes[-1].set_xlabel('Time (s)')
+
+        # sliders
+        ax_win = plt.axes([0.12, 0.12, 0.6, 0.03])
+        ax_poly = plt.axes([0.12, 0.08, 0.6, 0.03])
+        win_slider = Slider(ax_win, 'Window', 3, min(401, max(3, len(times)-1)), valinit=31, valstep=2)
+        poly_slider = Slider(ax_poly, 'Poly', 0, 10, valinit=3, valstep=1)
+
+        apply_ax = plt.axes([0.75, 0.02, 0.2, 0.06])
+        apply_btn = Button(apply_ax, 'Apply')
+
+        def update(_=None):
+            try:
+                w = int(win_slider.val)
+                if w % 2 == 0:
+                    w += 1
+                p = int(poly_slider.val)
+                p = min(p, w-1)
+
+                for i in range(3):
+                    if len(calib_eulers) >= w:
+                        sm = savgol_filter(calib_eulers[:, i], w, p)
+                    else:
+                        sm = calib_eulers[:, i]
+                    lines[i].set_ydata(sm)
+
+                fig.canvas.draw_idle()
+            except Exception as e:
+                print(f"Euler SavGol update error: {e}")
+
+        def apply_settings(event):
+            w = int(win_slider.val); p = int(poly_slider.val)
+            if w % 2 == 0: w += 1
+            p = min(p, w-1)
+            self.euler_savgol_params = {'window': w, 'poly': p}
+            print("Saved Euler Savitzky-Golay params:", self.euler_savgol_params)
+            apply_ax.set_facecolor('lightgreen')
+            fig.canvas.draw()
+
+        win_slider.on_changed(update)
+        poly_slider.on_changed(update)
+        apply_btn.on_clicked(apply_settings)
+
+        update()
+        plt.show()
 
         def apply_smoothing_to_sensor_data(data, alpha, method='ema', window_size=5):
             """

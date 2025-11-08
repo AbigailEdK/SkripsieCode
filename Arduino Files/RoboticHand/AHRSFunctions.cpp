@@ -247,13 +247,13 @@ void AHRSPoll(uint8_t sensor_addr) {
   Serial.print(" P: ");
   Serial.print(dataBuffer[0]); Serial.print(",");
   Serial.print(dataBuffer[1]); Serial.print(",");
-  Serial.print(dataBuffer[2]); Serial.println("");
-  // Serial.print(dataBuffer[3]); Serial.print(",");
-  // Serial.print(dataBuffer[4]); Serial.print(",");
-  // Serial.print(dataBuffer[5]); Serial.print(",");
-  // Serial.print(dataBuffer[6]); Serial.print(",");
-  // Serial.print(dataBuffer[7]); Serial.print(",");
-  // Serial.println(dataBuffer[8]);
+  Serial.print(dataBuffer[2]); Serial.print(",");
+  Serial.print(dataBuffer[3]); Serial.print(",");
+  Serial.print(dataBuffer[4]); Serial.print(",");
+  Serial.print(dataBuffer[5]); Serial.print(",");
+  Serial.print(dataBuffer[6]); Serial.print(",");
+  Serial.print(dataBuffer[7]); Serial.print(",");
+  Serial.println(dataBuffer[8]);
 
   // // ----- BLUETOOTH -----
   // Format as CSV string

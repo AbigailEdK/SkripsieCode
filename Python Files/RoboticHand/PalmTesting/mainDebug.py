@@ -931,7 +931,8 @@ async def main():
     # 'liveSimulation' = live robotic hand simulation with optional data recording
     # 'plotLiveData' = plot previously recorded live simulation data
     # 'createTestData' = create synthetic test data for plotting demo
-    mode = 'tuneRawAndCalib'  # Change this to any of the available modes
+    # mode = 'liveSimulation'  # Change this to any of the available modes
+    mode = 'tuneSavGol'  # Change this to any of the available modes
     
     # Only ask for input in modes that need it
     if mode in ['recordCalibAndMotion', 'recordAndPlotRaw', 'liveGraphAndCube', 'liveGraphs', 'liveCube', 'calibBeta', 'sticky', 'liveSimulation']:
@@ -1282,6 +1283,9 @@ async def main():
         print(f"Applying palm calibration from {rawCalibrationFile}...")
         hand.calibrationBetaTuningCSV(rawCalibrationFile)
 
+        # > Visualise quaternions in either frame with calibrated data
+        hand.plotCalibrationData()
+
         # > Plot motion data with calibrated parameters
         # hand.set_beta_data_analysis(rawMotionFile)
         hand.live_beta_tuning_analysis(rawMotionFile)
@@ -1355,6 +1359,23 @@ async def main():
         hand.plotCalibrationData('quat_plot.csv')
         hand.loadAndPlotSmoothedDataFromCSV('current_simulation_data.csv')
     
+    elif mode == 'tuneSavGol':
+        hand.Plotting = True
+        # > Read in raw motion data and tune smoothing parameters
+        print(f"Loading raw sensor data from {rawMotionFile}...")
+        # Use the new Savitzky-Golay tuners (raw sensors then Euler angles)
+        hand.tune_savgol_raw(rawMotionFile)
+
+        # Keep existing calibration step (no change) so quaternion pipeline is available
+        print(f"Applying palm calibration from {rawCalibrationFile}...")
+        hand.calibrationBetaTuningCSV(rawCalibrationFile)
+
+        # Visualise calibrated quaternions
+        hand.plotCalibrationData()
+
+        # Tune Euler SavGol smoothing on the motion data (uses processed quaternions)
+        hand.tune_savgol_euler(rawMotionFile)
+
     else:
         print(f"Unknown mode: {mode}. Exiting.")
     
